@@ -6,7 +6,7 @@ from pathlib import Path
 
 from androidtvremote2 import CannotConnect, ConnectionClosed
 from PyQt5.QtCore import QRectF, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QIcon, QPainter, QPen
+from PyQt5.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen
 from PyQt5.QtWidgets import (
     QAction,
     QApplication,
@@ -22,22 +22,27 @@ from qasync import QEventLoop
 
 from remote_control import RemoteControl
 from ui_widgets import (
-    CARD_COLOR,
+    CARD_BOTTOM,
+    CARD_TOP,
     FONT_FAMILIES,
     SHADOW_PAD,
+    TEXT_COLOR,
+    TEXT_DIM_COLOR,
     DigitPad,
     DPadWidget,
     NeuCircleButton,
     NeuPill,
+    paint_panel_shadow,
+    s,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
-WINDOW_MARGIN = 24  # transparent frame around the card, room for the painted shadow
-CARD_RADIUS = 30
-WINDOW_WIDTH = 388
-WINDOW_HEIGHT = 760
-DRAG_ZONE_HEIGHT = 140  # window area (from the top) that can be used to drag the frameless window
+WINDOW_MARGIN = s(24)  # transparent frame around the card, room for the painted shadow
+CARD_RADIUS = s(30)
+WINDOW_WIDTH = s(388)
+WINDOW_HEIGHT = s(800)
+DRAG_ZONE_HEIGHT = s(140)  # window area (from the top) that can be used to drag the frameless window
 
 
 class MainWindow(QWidget):
@@ -69,8 +74,8 @@ class MainWindow(QWidget):
 
     def _build_ui(self) -> None:
         content = QVBoxLayout()
-        content.setContentsMargins(WINDOW_MARGIN + 24, WINDOW_MARGIN + 26, WINDOW_MARGIN + 24, WINDOW_MARGIN + 26)
-        content.setSpacing(2)
+        content.setContentsMargins(s(24 + 24), s(24 + 40), s(24 + 24), s(24 + 26))
+        content.setSpacing(s(2))
 
         content.addLayout(self._build_header())
         content.addLayout(self._build_button_rows())
@@ -87,7 +92,7 @@ class MainWindow(QWidget):
         self.digit_pad = DigitPad(292, parent=self)
         self.digit_pad.move(
             (self.width() - self.digit_pad.width()) // 2,
-            WINDOW_HEIGHT - WINDOW_MARGIN - 26 - self.digit_pad.height() + SHADOW_PAD,
+            WINDOW_HEIGHT - WINDOW_MARGIN - s(26) - self.digit_pad.height() + SHADOW_PAD,
         )
         self.digit_pad.digit.connect(self._send_key)
         self.digit_pad.closed.connect(self.digit_pad.hide)
@@ -97,15 +102,20 @@ class MainWindow(QWidget):
     def _build_header(self) -> QHBoxLayout:
         header = QHBoxLayout()
         header.setSpacing(0)
+        # Align the title block with the visible left circle of the button rows
+        # and the ghost search button with their right circle. The rows are
+        # 42px circles in 22px-padded widgets, the ghost pad is 7, cells are
+        # 263/3 wide: circle edges land at 22.8 and 240.2 -> margins 23 / 16.
+        header.setContentsMargins(23, 0, 16, 0)
 
         titles = QVBoxLayout()
-        titles.setSpacing(3)
+        titles.setSpacing(s(3))
         self.title_label = QLabel('TV Remote Control')
         self.title_label.setStyleSheet(
-            f'color: #DCDCE2; font-size: 16px; background: transparent; font-family: "{FONT_FAMILIES[0]}";'
+            f'color: {TEXT_COLOR}; font-size: {s(16)}px; background: transparent; font-family: "{FONT_FAMILIES[0]}";'
         )
         self.search_label = QLabel('Not connected')
-        self.search_label.setStyleSheet('color: #84848D; font-size: 11px; background: transparent;')
+        self.search_label.setStyleSheet(f'color: {TEXT_DIM_COLOR}; font-size: {s(11)}px; background: transparent;')
         titles.addWidget(self.title_label)
         titles.addWidget(self.search_label)
         header.addLayout(titles)
@@ -118,7 +128,8 @@ class MainWindow(QWidget):
 
     def _build_button_rows(self) -> QVBoxLayout:
         rows = QVBoxLayout()
-        rows.setSpacing(2)
+        rows.setSpacing(s(2))
+        rows.setContentsMargins(0, s(8), 0, 0)
 
         first_row = QHBoxLayout()
         first_row.setSpacing(0)
@@ -186,16 +197,19 @@ class MainWindow(QWidget):
         margin = float(WINDOW_MARGIN)
         card = QRectF(margin, margin, self.width() - 2 * margin, self.height() - 2 * margin)
 
-        painter.setPen(Qt.NoPen)
-        for inflate, alpha in ((20, 14), (12, 22), (6, 30)):
-            shadow = card.adjusted(-inflate, -inflate, inflate, inflate + 3)
-            painter.setBrush(QColor(0, 0, 0, alpha))
-            painter.drawRoundedRect(shadow, CARD_RADIUS + inflate, CARD_RADIUS + inflate)
-
-        painter.setBrush(QColor(CARD_COLOR))
+        paint_panel_shadow(painter, card, CARD_RADIUS)
+        body = QLinearGradient(card.topLeft(), card.bottomRight())
+        body.setColorAt(0, QColor(CARD_TOP))
+        body.setColorAt(0.55, QColor('#232429'))
+        body.setColorAt(1, QColor(CARD_BOTTOM))
+        painter.setBrush(body)
         painter.drawRoundedRect(card, CARD_RADIUS, CARD_RADIUS)
+
+        edge = QLinearGradient(card.topLeft(), card.bottomLeft())
+        edge.setColorAt(0, QColor('#43454F'))
+        edge.setColorAt(1, QColor('#202126'))
         painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QColor(255, 255, 255, 12), 1))
+        painter.setPen(QPen(edge, 1))
         painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), CARD_RADIUS, CARD_RADIUS)
 
     def mousePressEvent(self, event):  # noqa: N802
