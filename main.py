@@ -242,9 +242,25 @@ class MainWindow(QWidget):
             self.digit_pad.show()
             self.digit_pad.raise_()
 
+    def _tray_available(self) -> bool:
+        return self.tray_icon.isVisible() and QSystemTrayIcon.isSystemTrayAvailable()
+
+    def keyPressEvent(self, event):  # noqa: N802
+        if event.key() != Qt.Key_Escape or event.modifiers() != Qt.NoModifier:
+            super().keyPressEvent(event)
+            return
+        if event.isAutoRepeat():
+            return
+        if self.digit_pad.isVisible():
+            self.digit_pad.hide()
+        elif self._tray_available():
+            self.hide()
+        else:
+            self.showMinimized()
+
     def closeEvent(self, event):  # noqa: N802
         event.ignore()
-        if self.tray_icon.isVisible() and QSystemTrayIcon.isSystemTrayAvailable():
+        if self._tray_available():
             self.hide()
         else:
             self._exit_app()
@@ -330,13 +346,17 @@ class MainWindow(QWidget):
 
     def _on_tray_icon_activated(self, reason: int) -> None:
         if reason == QSystemTrayIcon.Trigger:
-            if self.isVisible():
-                self.hide()
-            else:
-                self._show()
+            self._toggle_window()
 
-    def _show(self) -> None:
-        self.show()
+    def _window_shown(self) -> bool:
+        return self.isVisible() and not self.isMinimized()
+
+    def _toggle_window(self) -> None:
+        if self._window_shown():
+            self.hide()
+            return
+        self.showNormal()
+        self.raise_()
         self.activateWindow()
 
     def _exit_app(self) -> None:
@@ -368,11 +388,11 @@ class MainWindow(QWidget):
         if not QSystemTrayIcon.isSystemTrayAvailable() or icon.pixmap(32, 32).isNull():
             return
         self.tray_icon.setIcon(icon)
-        tray_menu = QMenu()
-
-        open_action = QAction('Open', self)
-        open_action.triggered.connect(self._show)
-        tray_menu.addAction(open_action)
+        tray_menu = QMenu(self)
+        toggle_action = tray_menu.addAction('Open')
+        toggle_action.triggered.connect(self._toggle_window)
+        tray_menu.aboutToShow.connect(lambda: toggle_action.setText('Hide' if self._window_shown() else 'Open'))
+        tray_menu.addSeparator()
 
         exit_action = QAction('Exit', self)
         exit_action.triggered.connect(self._exit_app)

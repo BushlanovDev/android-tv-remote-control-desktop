@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 from androidtvremote2 import ConnectionClosed, InvalidAuth
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QDialogButtonBox
 from qasync import QEventLoop
 
@@ -48,12 +49,15 @@ async def test_retries(window, client):
 
 
 @pytest.mark.asyncio
-async def test_cancel_code(window, client):
+async def test_cancel_code(window, client, qtbot):
+    window.show()
     client.async_generate_cert_if_missing.return_value = True
     window._on_search()
     await asyncio.sleep(0)
-    window._dialog.reject()
+    qtbot.keyClick(window._dialog, Qt.Key_Escape)
     await window._pair_task
+    assert window.isVisible()
+    assert not window.isMinimized()
     assert window._dialog is None
     assert window.remote_control.remote is None
     assert window.search_button.isEnabled()
