@@ -47,6 +47,7 @@ def s(v: float) -> int:
     """Scale a design-space pixel value by SCALE (round half up)."""
     return int(v * SCALE + 0.5)
 
+
 # D-pad look (matched to the mockup): the disk fades into the card towards the
 # bottom-right, and the OK centre is a recessed well outlined by a light ring.
 DPAD_DISK_BOTTOM = '#1C1C21'
@@ -634,6 +635,9 @@ class DPadWidget(QWidget):
         super().enterEvent(event)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() != Qt.LeftButton:
+            event.ignore()
+            return
         zone = self._zone_at(event.pos())
         if zone and self.isEnabled():
             self._zone = zone
@@ -650,6 +654,9 @@ class DPadWidget(QWidget):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() != Qt.LeftButton:
+            event.ignore()
+            return
         self._zone = None
         self._set_hover_zone(self._zone_at(event.pos()))
         self.update()
@@ -662,6 +669,8 @@ class DPadWidget(QWidget):
     def changeEvent(self, event) -> None:  # noqa: N802
         super().changeEvent(event)
         if event.type() == QEvent.EnabledChange:
+            if not self.isEnabled():
+                self._zone = None
             self._set_hover_zone(self._zone_at(self.mapFromGlobal(QCursor.pos())) if self.underMouse() else None)
             self.update()
 

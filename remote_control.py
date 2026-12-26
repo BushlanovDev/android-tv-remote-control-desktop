@@ -1,6 +1,7 @@
 import asyncio
 import logging
-from typing import Callable
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from androidtvremote2 import (
     AndroidTVRemote,
@@ -10,10 +11,103 @@ from androidtvremote2 import (
 )
 from androidtvremote2.model import DeviceInfo, VolumeInfo
 from zeroconf import IPVersion, ServiceStateChange, Zeroconf
-from zeroconf._services.info import AsyncServiceInfo
-from zeroconf.asyncio import AsyncServiceBrowser, AsyncZeroconf
+from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo, AsyncZeroconf
 
 _LOGGER = logging.getLogger(__name__)
+
+
+SEARCH_TIMEOUT = 10
+SETTLE_TIME = 0.5
+RETRY_DELAY = 0.5
+REQUEST_MS = 3000
+ATTEMPTS = 2
+
+
+PAIR_ATTEMPTS = 3
+CodeProvider = Callable[[], Awaitable[str]]
+
+
+class PairingCancelled(Exception):  # noqa: N818
+    """User dismissed the code dialog."""
+
+
+class DiscoveryError(Exception):
+    """Network discovery failed."""
+
+
+class _Discovery:
+    def __init__(self):
+        self.addresses: dict[str, list[str]] = {}
+        self.pending: dict[str, asyncio.Task] = {}
+        self.tasks: set[asyncio.Task] = set()
+        self.updated: set[str] = set()
+        self.ready = asyncio.Event()
+        self.errors: set[str] = set()
+
+    def changed(self, zeroconf: Zeroconf, service_type: str, name: str, state_change: ServiceStateChange):
+        _LOGGER.debug('Service %s: %s', name, state_change)
+        if state_change in (ServiceStateChange.Removed, ServiceStateChange.Updated):
+            self.addresses.pop(name, None)
+            if not self.addresses:
+                self.ready.clear()
+        if state_change is ServiceStateChange.Removed:
+            if task := self.pending.pop(name, None):
+                task.cancel()
+            self.updated.discard(name)
+            self.errors.discard(name)
+        elif name in self.pending:
+            self.updated.add(name)
+        else:
+            task = asyncio.create_task(self.resolve(zeroconf, service_type, name))
+            self.pending[name] = task
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+
+    async def resolve(self, zc, service_type, name):
+        try:
+            while True:
+                addresses = await self.request(zc, service_type, name)
+                if self.pending.get(name) is not asyncio.current_task():
+                    return
+                if addresses and name not in self.updated:
+                    self.addresses[name] = addresses
+                    self.ready.set()
+                if name not in self.updated:
+                    return
+                self.updated.remove(name)
+        finally:
+            if self.pending.get(name) is asyncio.current_task():
+                self.pending.pop(name)
+
+    async def request(self, zc, service_type, name):
+        for attempt in range(ATTEMPTS):
+            if attempt:
+                _LOGGER.debug('Retrying %s', name)
+                await asyncio.sleep(RETRY_DELAY)
+            try:
+                info = AsyncServiceInfo(service_type, name)
+                if await info.async_request(zc, REQUEST_MS):
+                    self.errors.discard(name)
+                    return info.parsed_scoped_addresses(IPVersion.V4Only)
+                _LOGGER.warning('Timed out resolving %s', name)
+            except Exception:
+                self.errors.add(name)
+                _LOGGER.exception('Cannot resolve %s', name)
+        return []
+
+    async def browse(self, zc):
+        try:
+            async with AsyncServiceBrowser(zc, ['_androidtvremote2._tcp.local.'], handlers=[self.changed]):
+                async with asyncio.timeout(SEARCH_TIMEOUT):
+                    while not self.addresses:
+                        await self.ready.wait()
+                        await asyncio.sleep(SETTLE_TIME)
+        except TimeoutError:
+            _LOGGER.debug('Discovery deadline reached')
+        finally:
+            for task in self.tasks:
+                task.cancel()
+            await asyncio.gather(*self.tasks, return_exceptions=True)
 
 
 class RemoteControl:
@@ -21,7 +115,7 @@ class RemoteControl:
     BACK: str = 'BACK'
     HOME: str = 'HOME'
     MENU: str = 'MENU'
-    VOLUME_MUTE: str = 'MUTE'
+    VOLUME_MUTE: str = 'VOLUME_MUTE'
     VOLUME_UP: str = 'VOLUME_UP'
     VOLUME_DOWN: str = 'VOLUME_DOWN'
     DPAD_UP: str = 'DPAD_UP'
@@ -42,7 +136,10 @@ class RemoteControl:
     DIGIT_8: str = '8'
     DIGIT_9: str = '9'
 
-    def __init__(self):
+    def __init__(self, keys: Path):
+        self.keys = keys
+        self.available = False
+        self.host: str | None = None
         self.remote: AndroidTVRemote | None = None
         self._generation = 0
         self._on_availability: Callable[[bool], None] | None = None
@@ -58,48 +155,44 @@ class RemoteControl:
         self._on_invalid_auth = on_invalid_auth
 
     async def find_android_tv(self) -> list[str]:
+        start = asyncio.get_running_loop().time()
         _LOGGER.info('Searching for Android TV...')
-        found: list[str] = []
-        tasks: list[asyncio.Task] = []
-
-        def on_service_state_change(
-            zeroconf: Zeroconf,
-            service_type: str,
-            name: str,
-            state_change: ServiceStateChange,
-        ) -> None:
-            if state_change is not ServiceStateChange.Added:
-                return
-            tasks.append(asyncio.ensure_future(self._async_display_service_info(zeroconf, service_type, name, found)))
-
-        zc = AsyncZeroconf()
-        services = ['_androidtvremote2._tcp.local.']
-        browser = AsyncServiceBrowser(zc.zeroconf, services, handlers=[on_service_state_change])
-
-        await asyncio.sleep(10)
-
-        await browser.async_cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        await zc.async_close()
-
-        if not found:
-            _LOGGER.warning('Android TV not found')
+        search = _Discovery()
+        async with AsyncZeroconf() as zc:
+            await search.browse(zc.zeroconf)
+        found = list(dict.fromkeys(ip for ips in search.addresses.values() for ip in ips))
+        _LOGGER.info(
+            'Discovery finished in %.2fs: %d addresses, %d errors',
+            asyncio.get_running_loop().time() - start,
+            len(found),
+            len(search.errors),
+        )
+        if not found and search.errors:
+            raise DiscoveryError('Cannot resolve Android TV services')
         return found
 
-    async def pair(self, host: str, callback: Callable) -> None:
-        if self.remote:
-            self.remote.disconnect()
+    async def pair(self, host: str, callback: CodeProvider) -> None:
+        self.disconnect()
+        self.host = host
+        try:
+            await self._connect(host, callback)
+        except (Exception, asyncio.CancelledError):
+            self.disconnect()
+            raise
+        self.available = True
 
-        self._generation += 1
+    async def _connect(self, host: str, callback: CodeProvider):
         generation = self._generation
 
         self.remote = AndroidTVRemote(
             'Android TV Remote Control',
-            'keys/cert.pem',
-            'keys/key.pem',
+            str(self.keys / 'cert.pem'),
+            str(self.keys / 'key.pem'),
             host,
         )
 
+        if (self.keys / 'cert.pem').exists() != (self.keys / 'key.pem').exists():
+            raise OSError('Incomplete certificate pair')
         if await self.remote.async_generate_cert_if_missing():
             _LOGGER.info('Generated new certificate')
             await self._pair(callback)
@@ -139,43 +232,28 @@ class RemoteControl:
         return self.remote.device_info
 
     def disconnect(self) -> None:
-        if self.remote is None:
-            return
-        self.remote.disconnect()
+        self._generation += 1
+        self.available = False
+        self.host = None
+        client, self.remote = self.remote, None
+        if client:
+            client.disconnect()
 
-    async def _pair(self, callback: Callable) -> None:
-        while True:
-            await self.remote.async_start_pairing()
-            while True:
-                pairing_code, done = callback()
-                if not done:
-                    self.remote.disconnect()
-                    raise RuntimeError('Interrupted by user')
-
-                try:
-                    await self.remote.async_finish_pairing(pairing_code)
-                    return
-                except InvalidAuth as exc:
-                    _LOGGER.error('Invalid pairing code. Error: %s', exc)
-                    continue
-                except ConnectionClosed as exc:
-                    _LOGGER.error('Initialize pair again. Error: %s', exc)
-                    break
-
-    async def _async_display_service_info(
-        self,
-        zeroconf: Zeroconf,
-        service_type: str,
-        name: str,
-        found: list[str],
-    ) -> None:
-        info = AsyncServiceInfo(service_type, name)
-        if not await info.async_request(zeroconf, 2000):
-            return
-        for address in info.parsed_scoped_addresses(IPVersion.V4Only):
-            if address not in found:
-                found.append(address)
-                _LOGGER.info('Found Android TV at %s', address)
+    async def _pair(self, callback: CodeProvider) -> None:
+        for attempt in range(PAIR_ATTEMPTS):
+            try:
+                await self.remote.async_start_pairing()
+                while True:
+                    pairing_code = await callback()
+                    try:
+                        await self.remote.async_finish_pairing(pairing_code)
+                        return
+                    except InvalidAuth as exc:
+                        _LOGGER.error('Invalid pairing code. Error: %s', exc)
+            except ConnectionClosed:
+                if attempt == PAIR_ATTEMPTS - 1:
+                    raise
+                _LOGGER.warning('Restarting pairing after connection loss')
 
     def _is_on_updated(self, is_on: bool) -> None:
         _LOGGER.info('Notified that is_on: %s', is_on)
@@ -190,12 +268,14 @@ class RemoteControl:
         _LOGGER.info('Notified that is_available: %s', is_available)
         if generation != self._generation:
             return
+        self.available = is_available
         if self._on_availability:
             self._on_availability(is_available)
 
     def _invalid_auth(self, generation: int) -> None:
         if generation != self._generation:
             return
+        self.available = False
         _LOGGER.warning('Invalid auth: TV requires re-pairing')
         if self._on_invalid_auth:
             self._on_invalid_auth()

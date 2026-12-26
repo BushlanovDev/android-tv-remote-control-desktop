@@ -22,6 +22,10 @@
    "value": "./resources/icon32.ico"
   },
   {
+   "optionDest": "datas",
+   "value": "./resources/icon32.ico:resources"
+  },
+  {
    "optionDest": "clean_build",
    "value": false
   },

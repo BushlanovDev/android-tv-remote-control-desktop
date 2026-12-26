@@ -1,19 +1,23 @@
 import asyncio
 import logging
+import os
 import sys
+from enum import Enum, auto
 from functools import partial
 from pathlib import Path
 
 import PyQt5
 from androidtvremote2 import CannotConnect, ConnectionClosed
-from PyQt5.QtCore import QRectF, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen
+from PyQt5.QtCore import QRectF, QRegularExpression, QStandardPaths, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen, QRegularExpressionValidator
 from PyQt5.QtWidgets import (
     QAction,
     QApplication,
+    QDialogButtonBox,
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMenu,
     QSystemTrayIcon,
     QVBoxLayout,
@@ -21,7 +25,7 @@ from PyQt5.QtWidgets import (
 )
 from qasync import QEventLoop
 
-from remote_control import RemoteControl
+from remote_control import DiscoveryError, PairingCancelled, RemoteControl
 from ui_widgets import (
     CARD_BOTTOM,
     CARD_TOP,
@@ -46,21 +50,71 @@ WINDOW_HEIGHT = s(800)
 DRAG_ZONE_HEIGHT = s(140)  # window area (from the top) that can be used to drag the frameless window
 
 
+ICON_PATH = Path(__file__).resolve().parent / 'resources' / 'icon32.ico'
+
+
+def prepare_keys(keys: Path, legacy: Path) -> None:
+    keys.mkdir(parents=True, exist_ok=True, mode=0o700)
+    names = ('cert.pem', 'key.pem')
+    if all((keys / name).is_file() for name in names):
+        return
+    if any((keys / name).exists() for name in names):
+        raise OSError('Incomplete certificate pair in data directory')
+    if not any((legacy / name).exists() for name in names):
+        return
+    contents = {name: (legacy / name).read_bytes() for name in names}
+    for name, data in contents.items():
+        with os.fdopen(
+            os.open(keys / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600), 'wb'
+        ) as stream:
+            stream.write(data)
+        if (keys / name).read_bytes() != data:
+            raise OSError('Certificate copy failed')
+
+
+def configure_logging(data_dir: Path):
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)] if sys.stdout else []
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.FileHandler(data_dir / 'app.log', encoding='utf-8'))
+    except OSError:
+        if not handlers:
+            handlers.append(logging.NullHandler())
+    logging.basicConfig(
+        format='%(asctime)s,%(msecs)d %(levelname)s %(name)s %(message)s',
+        datefmt='%Y-%m-%d %H:%M:%S',
+        level=logging.INFO,
+        handlers=handlers,
+    )
+
+
+class ConnectionState(Enum):
+    DISCONNECTED = auto()
+    SEARCHING = auto()
+    PAIRING = auto()
+    CONNECTED = auto()
+    RECONNECTING = auto()
+    ERROR = auto()
+
+
 class MainWindow(QWidget):
     availability_changed = pyqtSignal(bool)
     invalid_auth = pyqtSignal()
 
-    def __init__(self):
+    def __init__(self, keys: Path):
         super().__init__()
 
-        Path('keys').mkdir(parents=True, exist_ok=True)
-
-        self.is_connected = False
+        self._state = ConnectionState.DISCONNECTED
+        self._shutdown_task = None
+        self._is_shutting_down = False
+        self._dialog = None
+        self._reauth = None
+        self._retry_code = False
         self._device_name: str | None = None
         self._pair_task: asyncio.Task | None = None
         self._remote_buttons: list[QWidget] = []
         self._drag_offset = None
-        self.remote_control = RemoteControl()
+        self.remote_control = RemoteControl(keys)
         self.remote_control.set_callbacks(
             on_availability=self.availability_changed.emit,
             on_invalid_auth=self.invalid_auth.emit,
@@ -190,7 +244,10 @@ class MainWindow(QWidget):
 
     def closeEvent(self, event):  # noqa: N802
         event.ignore()
-        self.hide()
+        if self.tray_icon.isVisible() and QSystemTrayIcon.isSystemTrayAvailable():
+            self.hide()
+        else:
+            self._exit_app()
 
     def paintEvent(self, event):  # noqa: N802
         painter = QPainter(self)
@@ -283,17 +340,34 @@ class MainWindow(QWidget):
         self.activateWindow()
 
     def _exit_app(self) -> None:
-        self.tray_icon.hide()
+        if self._is_shutting_down:
+            return
+        self._is_shutting_down = True
+        self.search_button.setEnabled(False)
+        self._set_remote_buttons_enabled(False)
+        self._shutdown_task = asyncio.create_task(self._shutdown())
+
+    async def _shutdown(self):
         try:
+            if self._dialog:
+                self._dialog.reject()
+            if self._pair_task and not self._pair_task.done():
+                self._pair_task.cancel()
+                await asyncio.gather(self._pair_task, return_exceptions=True)
             self.remote_control.disconnect()
-        except Exception as exc:
-            _LOGGER.error('Disconnect Error: %s', exc)
-        QApplication.instance().quit()
+            await asyncio.sleep(0)
+        except Exception:
+            _LOGGER.exception('Shutdown failed')
+        finally:
+            self.tray_icon.hide()
+            QApplication.instance().quit()
 
     def _create_tray(self) -> None:
         self.tray_icon = QSystemTrayIcon(self)
-        self.tray_icon.setIcon(QIcon('resources/icon32.ico'))
-
+        icon = QIcon(str(ICON_PATH))
+        if not QSystemTrayIcon.isSystemTrayAvailable() or icon.pixmap(32, 32).isNull():
+            return
+        self.tray_icon.setIcon(icon)
         tray_menu = QMenu()
 
         open_action = QAction('Open', self)
@@ -309,83 +383,123 @@ class MainWindow(QWidget):
 
         self.tray_icon.activated.connect(self._on_tray_icon_activated)
 
-    def _set_connection_state(self, connected: bool, label: str) -> None:
-        self.is_connected = connected
+    def _set_connection_state(self, state: ConnectionState, label: str):
+        self._state = state
         self.search_label.setText(label)
-        self._set_remote_buttons_enabled(connected)
+        self._set_remote_buttons_enabled(state is ConnectionState.CONNECTED and not self._is_shutting_down)
 
-    def _set_remote_buttons_enabled(self, enabled: bool) -> None:
+    def _set_remote_buttons_enabled(self, enabled: bool):
         for button in self._remote_buttons:
             button.setEnabled(enabled)
 
-    def _on_availability(self, is_available: bool) -> None:
-        if is_available and self._device_name:
-            self._set_connection_state(True, self._device_name)
-        elif is_available:
-            self._set_connection_state(False, 'Not connected')
+    def _restore_state(self, state=ConnectionState.DISCONNECTED, label='Not connected'):
+        client = self.remote_control
+        if client.available:
+            self._set_connection_state(ConnectionState.CONNECTED, self._device_name or client.host)
+        elif client.host:
+            self._set_connection_state(ConnectionState.RECONNECTING, 'Reconnecting...')
         else:
-            self._set_connection_state(False, 'Reconnecting...')
+            self._set_connection_state(state, label)
 
-    def _on_invalid_auth(self) -> None:
-        self._set_connection_state(False, 'Re-pairing...')
-        self._on_search()
+    def _on_availability(self, _available: bool):
+        if not self._is_shutting_down and self._state not in (ConnectionState.SEARCHING, ConnectionState.PAIRING):
+            self._restore_state()
 
-    def _send_key(self, key_code: str) -> None:
+    def _on_invalid_auth(self):
+        if not self._is_shutting_down:
+            self._reauth = self.remote_control.host
+            self._on_search()
+
+    def _send_key(self, key_code: str):
+        if self._state is not ConnectionState.CONNECTED or self._is_shutting_down:
+            return
         try:
             self.remote_control.send_key(key_code)
-        except Exception as exc:
-            _LOGGER.error('Send key error: %s', exc)
-            self._set_connection_state(False, 'Error')
+        except ConnectionClosed:
+            self._set_connection_state(ConnectionState.RECONNECTING, 'Reconnecting...')
+        except Exception:
+            _LOGGER.exception('Send key error')
 
-    def _on_search(self) -> None:
-        if self._pair_task and not self._pair_task.done():
+    def _on_search(self):
+        if self._is_shutting_down or (self._pair_task and not self._pair_task.done()):
             return
+        self.search_button.setEnabled(False)
         self._pair_task = asyncio.create_task(self._pair())
 
-    async def _pair(self) -> None:
+    async def _request_pairing_code(self) -> str:
+        dialog = QInputDialog(self)
+        self._dialog = dialog
+        dialog.setWindowTitle('TV Remote Control')
+        dialog.setLabelText('Invalid code. Try again:' if self._retry_code else 'Enter the code:')
+        dialog.setTextValue('')
+        edit = dialog.findChild(QLineEdit)
+        edit.setMaxLength(6)
+        edit.setValidator(QRegularExpressionValidator(QRegularExpression('[a-fA-F0-9]{6}'), edit))
+        result = asyncio.get_running_loop().create_future()
+
+        def finished(status):
+            if not result.done():
+                result.set_result(status)
+
+        dialog.finished.connect(finished)
+        try:
+            dialog.open()
+            ok = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok)
+            ok.setEnabled(False)
+            edit.textChanged.connect(lambda: ok.setEnabled(edit.hasAcceptableInput()))
+            if not await result or not edit.hasAcceptableInput():
+                raise PairingCancelled
+            self._retry_code = True
+            return dialog.textValue()
+        finally:
+            dialog.finished.disconnect(finished)
+            dialog.close()
+            dialog.deleteLater()
+            self._dialog = None
+
+    async def _target(self):
+        if self._reauth:
+            return self._reauth
+        self._set_connection_state(ConnectionState.SEARCHING, 'Searching...')
+        addresses = await self.remote_control.find_android_tv()
+        if self._reauth:
+            return self._reauth
+        if self.remote_control.available or not addresses:
+            self._restore_state(ConnectionState.DISCONNECTED, 'Android TV not found')
+            return None
+        return addresses[0]
+
+    async def _pair(self):
         self.search_button.setEnabled(False)
         try:
-            self._set_connection_state(False, 'Search...')
-            addrs = await self.remote_control.find_android_tv()
-            if not addrs:
-                self.search_label.setText('Android TV not found')
+            host = await self._target()
+            if not host:
                 return
-
-            self.search_label.setText(f'Pair to {addrs[0]}')
-            await self.remote_control.pair(
-                addrs[0],
-                lambda: QInputDialog.getText(self, 'TV Remote Control', 'Enter the code:'),
-            )
-            device_info = self.remote_control.device_info()
-            if device_info:
-                self._device_name = f'{device_info["manufacturer"]} {device_info["model"]}'
-                self._set_connection_state(True, self._device_name)
-            else:
-                self.search_label.setText('Not connected')
-        except RuntimeError as exc:
-            _LOGGER.info('Pairing interrupted: %s', exc)
-            self.search_label.setText('Not connected')
-        except (CannotConnect, ConnectionClosed) as exc:
-            _LOGGER.error('Connect error: %s', exc)
-            self.search_label.setText('Not connected')
-        except Exception as exc:
-            _LOGGER.error('Pair error: %s', exc)
-            self.search_label.setText('Error')
+            self._reauth = None
+            self._device_name = None
+            self._retry_code = False
+            self._set_connection_state(ConnectionState.PAIRING, f'Pair to {host}')
+            await self.remote_control.pair(host, self._request_pairing_code)
+            info = self.remote_control.device_info() or {}
+            self._device_name = ' '.join(filter(None, [info.get('manufacturer'), info.get('model')])) or host
+            self._restore_state()
+        except PairingCancelled:
+            self._restore_state()
+        except (CannotConnect, ConnectionClosed, TimeoutError, DiscoveryError, OSError) as exc:
+            _LOGGER.warning('Connection error: %s', exc)
+            labels = {CannotConnect: 'Cannot connect', ConnectionClosed: 'Connection closed', TimeoutError: 'Timed out'}
+            self._restore_state(ConnectionState.ERROR, labels.get(type(exc), 'Network error'))
+        except Exception:
+            _LOGGER.exception('Unexpected connection error')
+            self._restore_state(ConnectionState.ERROR, 'Error')
         finally:
-            self.search_button.setEnabled(True)
+            if not self._is_shutting_down:
+                self.search_button.setEnabled(True)
+                if self._reauth:
+                    asyncio.get_running_loop().call_soon(self._on_search)
 
 
 if __name__ == '__main__':
-    logging.basicConfig(
-        format='%(asctime)s,%(msecs)d %(levelname)s %(name)s %(message)s',
-        datefmt='%Y-%m-%d %H:%M:%S',
-        level=logging.INFO,
-        handlers=[
-            logging.FileHandler('app.log'),
-            logging.StreamHandler(sys.stdout),
-        ],
-    )
-
     if sys.platform == 'win32':
         # PyQt5 5.15.12 can look for platform plugins outside the installed Qt bundle.
         QApplication.addLibraryPath(str(Path(PyQt5.__file__).parent / 'Qt5' / 'plugins'))
@@ -394,6 +508,11 @@ if __name__ == '__main__':
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
 
     app = QApplication(sys.argv)
+    app.setApplicationName('AndroidTVRemoteControl')
+    data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
+    configure_logging(data_dir)
+    keys = data_dir / 'keys'
+    legacy = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent / 'keys'
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
 
@@ -401,9 +520,15 @@ if __name__ == '__main__':
     font.setFamilies(FONT_FAMILIES)
     app.setFont(font)
 
-    app.setWindowIcon(QIcon('resources/icon32.ico'))
+    app.setWindowIcon(QIcon(str(ICON_PATH)))
 
-    window = MainWindow()
+    window = MainWindow(keys)
+    try:
+        prepare_keys(keys, legacy)
+    except OSError:
+        _LOGGER.exception('Cannot initialize certificates')
+        window._set_connection_state(ConnectionState.ERROR, 'Check certificate files')
+        window.search_button.setEnabled(False)
     window.show()
 
     with loop:
