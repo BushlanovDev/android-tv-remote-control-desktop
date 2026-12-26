@@ -1,12 +1,13 @@
 aiofiles==25.1.0
-androidtvremote2==0.3.1
+androidtvremote2==0.3.3
 cffi==2.1.1
-cryptography==50.0.0
+cryptography==51.0.1
 ifaddr==0.2.0
-protobuf==7.36.0
-pycparser==3.0
-PyQt5==5.15.11
-PyQt5-Qt5==5.15.2
-PyQt5_sip==12.19.0
-qasync==0.28.0
-zeroconf==0.150.0
+protobuf==7.37.1
+pycparser==3.12
+PyQt5==5.15.12
+PyQt5-Qt5==5.15.2; sys_platform == "win32"
+PyQt5-Qt5==5.15.19; sys_platform != "win32"
+PyQt5_sip==12.20.2
+qasync==0.29.1
+zeroconf==0.154.1

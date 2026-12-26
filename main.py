@@ -4,6 +4,7 @@ import sys
 from functools import partial
 from pathlib import Path
 
+import PyQt5
 from androidtvremote2 import CannotConnect, ConnectionClosed
 from PyQt5.QtCore import QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen
@@ -384,6 +385,10 @@ if __name__ == '__main__':
             logging.StreamHandler(sys.stdout),
         ],
     )
+
+    if sys.platform == 'win32':
+        # PyQt5 5.15.12 can look for platform plugins outside the installed Qt bundle.
+        QApplication.addLibraryPath(str(Path(PyQt5.__file__).parent / 'Qt5' / 'plugins'))
 
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
