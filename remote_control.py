@@ -27,7 +27,7 @@ PAIR_ATTEMPTS = 3
 CodeProvider = Callable[[], Awaitable[str]]
 
 
-class PairingCancelled(Exception):  # noqa: N818
+class PairingCancelledError(Exception):
     """User dismissed the code dialog."""
 
 

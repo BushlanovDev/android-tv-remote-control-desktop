@@ -6,6 +6,7 @@ themes, fonts or emoji glyphs.
 """
 
 import math
+from typing import override
 
 from PyQt5.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import (
@@ -282,11 +283,10 @@ class NeuCircleButton(QAbstractButton):
     hover, 'flat' has no body of its own (for embedding in NeuPill).
     """
 
-    def __init__(  # noqa: PLR0913
+    def __init__(
         self,
         diameter: int = 47,
         icon: str | None = None,
-        text: str | None = None,
         kind: str = 'normal',
         parent: QWidget | None = None,
         pad: int | None = None,
@@ -294,21 +294,18 @@ class NeuCircleButton(QAbstractButton):
         super().__init__(parent)
         self._diameter = s(diameter)
         self._icon_name = icon
-        self._text = text
         self._kind = kind
         if pad is None:
             pad = 0 if kind == 'flat' else (GHOST_PAD if kind == 'ghost' else SHADOW_PAD)
         else:
             pad = s(pad)
-        if text:
-            self.setText(text)
         self.setFixedSize(self._diameter + 2 * pad, self._diameter + 2 * pad)
         self._hovered = False
         self.setMouseTracking(True)
-        weight = QFont.DemiBold if text and len(text) > 1 else QFont.Normal
-        self.setFont(_ui_font(max(s(11), s(diameter * 0.30)), weight))
+        self.setFont(_ui_font(max(s(11), s(diameter * 0.30))))
 
-    def hitButton(self, pos: QPoint) -> bool:  # noqa: N802
+    @override
+    def hitButton(self, pos: QPoint) -> bool:
         offset = _circle_offset(self, pos)
         return math.hypot(offset.x(), offset.y()) <= self._diameter / 2
 
@@ -337,10 +334,13 @@ class NeuCircleButton(QAbstractButton):
         pressed = self.isDown()
         shift = 1.0 if pressed else 0.0
         color = self._content_color(pressed)
-        if self._text:
+        if text := self.text():
             painter.setPen(QPen(color, 1))
-            painter.setFont(self.font())
-            painter.drawText(rect.adjusted(0, shift, 0, shift), Qt.AlignCenter, self._text)
+            font = self.font()
+            if len(text) > 1:
+                font.setWeight(QFont.DemiBold)
+            painter.setFont(font)
+            painter.drawText(rect.adjusted(0, shift, 0, shift), Qt.AlignCenter, text)
         if self._icon_name:
             size = d * (0.76 if self._kind == 'flat' else 0.52)
             icon_rect = QRectF(0, 0, size, size)
@@ -357,7 +357,8 @@ class NeuCircleButton(QAbstractButton):
                 painter.drawEllipse(rect)
             _draw_icon(painter, self._icon_name, icon_rect, color)
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    @override
+    def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         d = float(self._diameter)
@@ -384,21 +385,25 @@ class NeuCircleButton(QAbstractButton):
             _paint_rim(painter, rect, pressed)
         self._paint_content(painter)
 
-    def changeEvent(self, event) -> None:  # noqa: N802
+    @override
+    def changeEvent(self, event) -> None:
         super().changeEvent(event)
         if event.type() == QEvent.EnabledChange:
             self._set_hovered(self.underMouse() and self.hitButton(self.mapFromGlobal(QCursor.pos())))
             self.update()
 
-    def enterEvent(self, event) -> None:  # noqa: N802
+    @override
+    def enterEvent(self, event) -> None:
         self._set_hovered(self.hitButton(self.mapFromGlobal(QCursor.pos())))
         super().enterEvent(event)
 
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+    @override
+    def mouseMoveEvent(self, event) -> None:
         self._set_hovered(self.hitButton(event.pos()))
         super().mouseMoveEvent(event)
 
-    def leaveEvent(self, event) -> None:  # noqa: N802
+    @override
+    def leaveEvent(self, event) -> None:
         self._set_hovered(False)
         super().leaveEvent(event)
 
@@ -435,7 +440,8 @@ class NeuPill(QWidget):
         self.caption.setStyleSheet(f'color: {CAPTION_COLOR}; background: transparent;')
         self.caption.setGeometry(0, 0, self.width(), self.height())
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    @override
+    def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         rect = QRectF(SHADOW_PAD, SHADOW_PAD, self._width, self._height)
@@ -505,7 +511,7 @@ class DPadWidget(QWidget):
         stroker.setCapStyle(Qt.RoundCap)
         return stroker.createStroke(path)
 
-    def _paint_zone_feedback(  # noqa: PLR0913
+    def _paint_zone_feedback(
         self,
         painter: QPainter,
         rect: QRectF,
@@ -556,7 +562,8 @@ class DPadWidget(QWidget):
         painter.drawEllipse(inner)
         painter.setPen(Qt.NoPen)
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    @override
+    def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         d = float(self._diameter)
@@ -630,11 +637,13 @@ class DPadWidget(QWidget):
             self.setCursor(Qt.PointingHandCursor if zone else Qt.ArrowCursor)
             self.update()
 
-    def enterEvent(self, event) -> None:  # noqa: N802
+    @override
+    def enterEvent(self, event) -> None:
         self._set_hover_zone(self._zone_at(self.mapFromGlobal(QCursor.pos())))
         super().enterEvent(event)
 
-    def mousePressEvent(self, event) -> None:  # noqa: N802
+    @override
+    def mousePressEvent(self, event) -> None:
         if event.button() != Qt.LeftButton:
             event.ignore()
             return
@@ -645,7 +654,8 @@ class DPadWidget(QWidget):
             self.update()
         super().mousePressEvent(event)
 
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+    @override
+    def mouseMoveEvent(self, event) -> None:
         zone = self._zone_at(event.pos())
         if self._zone:
             self._zone = zone
@@ -653,7 +663,8 @@ class DPadWidget(QWidget):
         self._set_hover_zone(zone)
         super().mouseMoveEvent(event)
 
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+    @override
+    def mouseReleaseEvent(self, event) -> None:
         if event.button() != Qt.LeftButton:
             event.ignore()
             return
@@ -662,11 +673,13 @@ class DPadWidget(QWidget):
         self.update()
         super().mouseReleaseEvent(event)
 
-    def leaveEvent(self, event) -> None:  # noqa: N802
+    @override
+    def leaveEvent(self, event) -> None:
         self._set_hover_zone(None)
         super().leaveEvent(event)
 
-    def changeEvent(self, event) -> None:  # noqa: N802
+    @override
+    def changeEvent(self, event) -> None:
         super().changeEvent(event)
         if event.type() == QEvent.EnabledChange:
             if not self.isEnabled():
@@ -696,11 +709,13 @@ class DigitPad(QWidget):
         layout.setSpacing(spacing)
 
         for number in range(1, 10):
-            button = NeuCircleButton(button_size, text=str(number), parent=self, pad=16)
+            button = NeuCircleButton(button_size, parent=self, pad=16)
+            button.setText(str(number))
             button.clicked.connect(lambda _checked=False, n=str(number): self.digit.emit(n))
             layout.addWidget(button, (number - 1) // 3, (number - 1) % 3)
 
-        zero_button = NeuCircleButton(button_size, text='0', parent=self, pad=16)
+        zero_button = NeuCircleButton(button_size, parent=self, pad=16)
+        zero_button.setText('0')
         zero_button.clicked.connect(lambda _checked=False: self.digit.emit('0'))
         layout.addWidget(zero_button, 3, 1)
 
@@ -712,7 +727,8 @@ class DigitPad(QWidget):
         done_button.clicked.connect(self.closed.emit)
         layout.addWidget(done_button, 3, 2)
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    @override
+    def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         rect = QRectF(

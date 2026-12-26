@@ -5,6 +5,7 @@ import sys
 from enum import Enum, auto
 from functools import partial
 from pathlib import Path
+from typing import override
 
 import PyQt5
 from androidtvremote2 import CannotConnect, ConnectionClosed
@@ -25,7 +26,7 @@ from PyQt5.QtWidgets import (
 )
 from qasync import QEventLoop
 
-from remote_control import DiscoveryError, PairingCancelled, RemoteControl
+from remote_control import DiscoveryError, PairingCancelledError, RemoteControl
 from ui_widgets import (
     CARD_BOTTOM,
     CARD_TOP,
@@ -205,7 +206,8 @@ class MainWindow(QWidget):
         mute.clicked.connect(partial(self._send_key, RemoteControl.VOLUME_MUTE))
         home = NeuCircleButton(icon='home')
         home.clicked.connect(partial(self._send_key, RemoteControl.HOME))
-        pad_button = NeuCircleButton(text='123')
+        pad_button = NeuCircleButton()
+        pad_button.setText('123')
         pad_button.clicked.connect(self._toggle_digit_pad)
         second_row.addWidget(mute, alignment=Qt.AlignHCenter)
         second_row.addWidget(home, alignment=Qt.AlignHCenter)
@@ -245,7 +247,8 @@ class MainWindow(QWidget):
     def _tray_available(self) -> bool:
         return self.tray_icon.isVisible() and QSystemTrayIcon.isSystemTrayAvailable()
 
-    def keyPressEvent(self, event):  # noqa: N802
+    @override
+    def keyPressEvent(self, event):
         if event.key() != Qt.Key_Escape or event.modifiers() != Qt.NoModifier:
             super().keyPressEvent(event)
             return
@@ -258,14 +261,16 @@ class MainWindow(QWidget):
         else:
             self.showMinimized()
 
-    def closeEvent(self, event):  # noqa: N802
+    @override
+    def closeEvent(self, event):
         event.ignore()
         if self._tray_available():
             self.hide()
         else:
             self._exit_app()
 
-    def paintEvent(self, event):  # noqa: N802
+    @override
+    def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         margin = float(WINDOW_MARGIN)
@@ -286,19 +291,22 @@ class MainWindow(QWidget):
         painter.setPen(QPen(edge, 1))
         painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), CARD_RADIUS, CARD_RADIUS)
 
-    def mousePressEvent(self, event):  # noqa: N802
+    @override
+    def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and event.pos().y() <= DRAG_ZONE_HEIGHT:
             handle = self.windowHandle()
             if handle is None or not handle.startSystemMove():
                 self._drag_offset = event.globalPos() - self.frameGeometry().topLeft()
         super().mousePressEvent(event)
 
-    def mouseMoveEvent(self, event):  # noqa: N802
+    @override
+    def mouseMoveEvent(self, event):
         if self._drag_offset is not None and event.buttons() & Qt.LeftButton:
             self.move(event.globalPos() - self._drag_offset)
         super().mouseMoveEvent(event)
 
-    def mouseReleaseEvent(self, event):  # noqa: N802
+    @override
+    def mouseReleaseEvent(self, event):
         self._drag_offset = None
         super().mouseReleaseEvent(event)
 
@@ -468,7 +476,7 @@ class MainWindow(QWidget):
             ok.setEnabled(False)
             edit.textChanged.connect(lambda: ok.setEnabled(edit.hasAcceptableInput()))
             if not await result or not edit.hasAcceptableInput():
-                raise PairingCancelled
+                raise PairingCancelledError
             self._retry_code = True
             return dialog.textValue()
         finally:
@@ -503,7 +511,7 @@ class MainWindow(QWidget):
             info = self.remote_control.device_info() or {}
             self._device_name = ' '.join(filter(None, [info.get('manufacturer'), info.get('model')])) or host
             self._restore_state()
-        except PairingCancelled:
+        except PairingCancelledError:
             self._restore_state()
         except (CannotConnect, ConnectionClosed, TimeoutError, DiscoveryError, OSError) as exc:
             _LOGGER.warning('Connection error: %s', exc)
