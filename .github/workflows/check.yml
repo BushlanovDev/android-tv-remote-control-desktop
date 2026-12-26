@@ -3,8 +3,6 @@ on: [ push, pull_request ]
 jobs:
   build:
     runs-on: ${{ matrix.os }}
-    env:
-      QT_QPA_PLATFORM: ${{ matrix.os == 'windows-latest' && 'minimal' || 'offscreen' }}
     strategy:
       matrix:
         os: [ubuntu-latest]
@@ -35,7 +33,8 @@ jobs:
           ruff check --output-format=github .
           ruff format --check .
       - name: Tests
-        run: python -m pytest -q
+        # Keep native Qt diagnostics visible if QApplication aborts during setup.
+        run: python -m pytest -q -s
       - name: Windows build
         if: runner.os == 'Windows'
         run: |

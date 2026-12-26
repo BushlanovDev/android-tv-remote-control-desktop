@@ -9,11 +9,11 @@ import pytest
 import main
 import remote_control
 
-if sys.platform == 'win32':
-    os.environ.setdefault('QT_PLUGIN_PATH', str(Path(PyQt5.__file__).parent / 'Qt5' / 'plugins'))
-    os.environ.setdefault('QT_QPA_PLATFORM', 'minimal')
-else:
-    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+# Use the plugins shipped with the active PyQt5 wheel before pytest-qt creates qapp.
+plugins = Path(PyQt5.__file__).parent / 'Qt5' / 'plugins'
+if plugins.is_dir():
+    os.environ.setdefault('QT_PLUGIN_PATH', str(plugins))
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen' if sys.platform == 'darwin' else 'minimal')
 
 
 @pytest.fixture
