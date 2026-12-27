@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import os
 import sys
 from enum import Enum, auto
 from functools import partial
@@ -54,23 +53,13 @@ DRAG_ZONE_HEIGHT = s(140)  # window area (from the top) that can be used to drag
 ICON_PATH = Path(__file__).resolve().parent / 'resources' / 'icon32.ico'
 
 
-def prepare_keys(keys: Path, legacy: Path) -> None:
+def prepare_keys(keys: Path) -> None:
     keys.mkdir(parents=True, exist_ok=True, mode=0o700)
     names = ('cert.pem', 'key.pem')
     if all((keys / name).is_file() for name in names):
         return
     if any((keys / name).exists() for name in names):
         raise OSError('Incomplete certificate pair in data directory')
-    if not any((legacy / name).exists() for name in names):
-        return
-    contents = {name: (legacy / name).read_bytes() for name in names}
-    for name, data in contents.items():
-        with os.fdopen(
-            os.open(keys / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600), 'wb'
-        ) as stream:
-            stream.write(data)
-        if (keys / name).read_bytes() != data:
-            raise OSError('Certificate copy failed')
 
 
 def configure_logging(data_dir: Path):
@@ -540,7 +529,6 @@ if __name__ == '__main__':
     data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
     configure_logging(data_dir)
     keys = data_dir / 'keys'
-    legacy = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent / 'keys'
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
 
@@ -552,7 +540,7 @@ if __name__ == '__main__':
 
     window = MainWindow(keys)
     try:
-        prepare_keys(keys, legacy)
+        prepare_keys(keys)
     except OSError:
         _LOGGER.exception('Cannot initialize certificates')
         window._set_connection_state(ConnectionState.ERROR, 'Check certificate files')

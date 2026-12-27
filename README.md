@@ -1,10 +1,10 @@
 <div align="center">
-    <h1>📺 Android TV Remote Control Desktop</h1>
+    <h1>📺 Android TV Remote Control</h1>
     <p>Cross-platform desktop application for controlling Android TV</p>
 
 [![Actions status](https://github.com/BushlanovDev/android-tv-remote-control-desktop/actions/workflows/check.yml/badge.svg)](https://github.com/BushlanovDev/android-tv-remote-control-desktop/actions) 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-brightgreen)](https://www.python.org/downloads/)
-[![PyQt](https://img.shields.io/badge/PyQt-5.15.11-brightgreen)](https://pypi.org/project/PyQt5/) 
+[![PyQt](https://img.shields.io/badge/PyQt-5.15-brightgreen)](https://pypi.org/project/PyQt5/) 
 [![Platform Win32 | Linux | macOS](https://img.shields.io/badge/Platform-Win32%20|%20Linux%20|%20macOS-brightgreen)]() 
 [![MIT license](http://img.shields.io/badge/license-MIT-brightgreen.svg)](http://opensource.org/licenses/MIT) 
 </div>
@@ -12,10 +12,10 @@
 
 ## 🌟 Description
 
-**Attention!** This program can ONLY control Android TVs! To do this, the application and the TV must be in the same local network!  
-The application scans your network and connects to the found android TV.  
-Press the search button to discover a TV. Discovery waits up to 10 seconds and finishes early when a TV is found.
-At the moment, the remote control has all the basic control capabilities, such as volume control, channel switching, menu calling and turning off the TV.
+**Important!** This application only works with TVs running Android TV. Your computer and TV must be connected to the same local network.  
+Click the Search button to find a TV. The application scans your local network for up to 10 seconds. Once a TV is found, the application stops scanning and automatically connects to it.  
+The remote currently supports all basic functions, including volume control, channel switching, opening the TV menu, and turning off the TV.
+
 <div align="center">
   <img src="https://github.com/BushlanovDev/android-tv-remote-control-desktop/blob/main/resources/screenshot.png?raw=true" alt="Android TV Remote Control Desktop Screenshot" width="800" />
 </div>
@@ -52,7 +52,7 @@ pyinstaller --noconfirm --onedir --windowed --icon "./resources/icon32.ico" --ad
 
 ## Application data
 
-The app stores `keys/cert.pem`, `keys/key.pem` and `app.log` under `AndroidTVRemoteControl` in the local application data directory (`%LOCALAPPDATA%` on Windows, `~/.local/share` by default on Linux, `~/Library/Application Support` on macOS). On first run it copies an existing certificate pair from `keys` next to the executable or `main.py`. Keep both files together and private.
+The app stores `keys/cert.pem`, `keys/key.pem` and `app.log` under `AndroidTVRemoteControl` in the local application data directory (`%LOCALAPPDATA%` on Windows, `~/.local/share` by default on Linux, `~/Library/Application Support` on macOS). Keep both files together and private.
 
 ## Tests
 

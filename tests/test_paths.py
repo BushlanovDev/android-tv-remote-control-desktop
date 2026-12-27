@@ -5,21 +5,23 @@ import pytest
 import main
 
 
-def test_migration(tmp_path):
-    old = tmp_path / 'old'
-    new = tmp_path / 'new'
-    old.mkdir()
+def test_prepare_keys(tmp_path):
+    keys = tmp_path / 'keys'
+    main.prepare_keys(keys)
+    assert list(keys.iterdir()) == []
     for name in ('key.pem', 'cert.pem'):
-        (old / name).write_text(name)
-    main.prepare_keys(new, old)
-    assert (old / 'key.pem').read_text() == (new / 'key.pem').read_text()
-    (old / 'key.pem').write_text('other')
-    main.prepare_keys(new, old)
-    assert (new / 'key.pem').read_text() == 'key.pem'
-    (new / 'cert.pem').unlink()
+        (keys / name).write_text(name)
+    main.prepare_keys(keys)
+    for name in ('key.pem', 'cert.pem'):
+        assert (keys / name).read_text() == name
+
+
+@pytest.mark.parametrize('name', ['key.pem', 'cert.pem'])
+def test_incomplete_pair(tmp_path, name):
+    (tmp_path / name).write_text(name)
     with pytest.raises(OSError, match='Incomplete certificate'):
-        main.prepare_keys(new, old)
-    assert not (new / 'cert.pem').exists()
+        main.prepare_keys(tmp_path)
+    assert list(tmp_path.iterdir()) == [tmp_path / name]
 
 
 def test_logging(tmp_path):
