@@ -10,7 +10,7 @@ from typing import override
 import PyQt5
 from androidtvremote2 import CannotConnect, ConnectionClosed
 from PyQt5 import sip
-from PyQt5.QtCore import QEvent, QRect, QRectF, QRegularExpression, QSize, QStandardPaths, Qt, pyqtSignal
+from PyQt5.QtCore import QEvent, QLockFile, QRect, QRectF, QRegularExpression, QSize, QStandardPaths, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen, QRegularExpressionValidator, QScreen, QWindow
 from PyQt5.QtWidgets import (
     QAction,
@@ -59,6 +59,17 @@ DRAG_ZONE_HEIGHT = s(140)  # window area (from the top) that can be used to drag
 
 
 ICON_PATH = Path(__file__).resolve().parent / 'resources' / 'icon32.ico'
+
+
+def acquire_instance_lock(data_dir: Path) -> QLockFile | None:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(data_dir / 'control-tv.lock'))
+    lock.setStaleLockTime(0)  # A running remote can hold the lock indefinitely.
+    if lock.tryLock(100):
+        return lock
+    if lock.error() == QLockFile.LockFailedError:
+        return None
+    raise OSError(f'Cannot lock {data_dir / "control-tv.lock"} (Qt error {lock.error()})')
 
 
 def prepare_keys(keys: Path) -> None:
@@ -658,17 +669,7 @@ class MainWindow(QWidget):
                     asyncio.get_running_loop().call_soon(self._on_search)
 
 
-if __name__ == '__main__':
-    if sys.platform == 'win32':
-        # PyQt5 5.15.12 can look for platform plugins outside the installed Qt bundle.
-        QApplication.addLibraryPath(str(Path(PyQt5.__file__).parent / 'Qt5' / 'plugins'))
-
-    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
-
-    app = QApplication(sys.argv)
-    app.setApplicationName('AndroidTVRemoteControl')
-    data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
+def run_remote(app: QApplication, data_dir: Path) -> int:
     configure_logging(data_dir)
     keys = data_dir / 'keys'
     loop = QEventLoop(app)
@@ -690,4 +691,30 @@ if __name__ == '__main__':
     window.show()
 
     with loop:
-        sys.exit(loop.run_forever())
+        return loop.run_forever()
+
+
+if __name__ == '__main__':
+    if sys.platform == 'win32':
+        # PyQt5 5.15.12 can look for platform plugins outside the installed Qt bundle.
+        QApplication.addLibraryPath(str(Path(PyQt5.__file__).parent / 'Qt5' / 'plugins'))
+
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+
+    app = QApplication(sys.argv)
+    app.setApplicationName('AndroidTVRemoteControl')
+    data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
+    try:
+        instance_lock = acquire_instance_lock(data_dir)
+    except OSError:
+        configure_logging(data_dir)
+        _LOGGER.exception('Cannot initialize instance lock')
+        sys.exit(1)
+    if instance_lock is None:
+        sys.exit(0)
+
+    try:
+        sys.exit(run_remote(app, data_dir))
+    finally:
+        instance_lock.unlock()

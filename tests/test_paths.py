@@ -5,6 +5,25 @@ import pytest
 import main
 
 
+def test_single_instance(qapp, tmp_path, monkeypatch):
+    data_dir = tmp_path / 'data'
+    lock = main.acquire_instance_lock(data_dir)
+    assert lock.isLocked()
+    assert lock.staleLockTime() == 0
+    monkeypatch.chdir(data_dir)
+    assert main.acquire_instance_lock(data_dir) is None
+    lock.unlock()
+    assert main.acquire_instance_lock(data_dir).isLocked()
+
+
+def test_instance_lock_error(tmp_path):
+    with patch('main.QLockFile') as lock_file:
+        lock_file.return_value.tryLock.return_value = False
+        lock_file.return_value.error.return_value = lock_file.PermissionError
+        with pytest.raises(OSError, match='Cannot lock'):
+            main.acquire_instance_lock(tmp_path)
+
+
 def test_prepare_keys(tmp_path):
     keys = tmp_path / 'keys'
     main.prepare_keys(keys)
