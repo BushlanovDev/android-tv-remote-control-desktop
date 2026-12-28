@@ -45,6 +45,7 @@ from ui_widgets import (
     StatusLabel,
     paint_panel_shadow,
     s,
+    surface_gradient,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -382,11 +383,7 @@ class MainWindow(QWidget):
         card = QRectF(margin, margin, self.width() - 2 * margin, self.height() - 2 * margin)
 
         paint_panel_shadow(painter, card, CARD_RADIUS)
-        body = QLinearGradient(card.topLeft(), card.bottomRight())
-        body.setColorAt(0, QColor(CARD_TOP))
-        body.setColorAt(0.55, QColor('#232429'))
-        body.setColorAt(1, QColor(CARD_BOTTOM))
-        painter.setBrush(body)
+        painter.setBrush(surface_gradient(painter, card, (0, CARD_TOP), (0.5, '#232429'), (1, CARD_BOTTOM)))
         painter.drawRoundedRect(card, CARD_RADIUS, CARD_RADIUS)
 
         edge = QLinearGradient(card.topLeft(), card.bottomLeft())

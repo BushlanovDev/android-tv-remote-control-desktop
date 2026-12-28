@@ -1,12 +1,44 @@
+from itertools import pairwise
 from unittest.mock import Mock
 
 import pytest
-from PyQt5.QtCore import QEvent, QPoint, Qt
-from PyQt5.QtGui import QFont, QMouseEvent, QPainter
+from PyQt5.QtCore import QEvent, QPoint, QRect, Qt
+from PyQt5.QtGui import QColor, QFont, QImage, QMouseEvent, QPainter
 from PyQt5.QtWidgets import QApplication, QWidget
 
 from full_remote import ROWS, FullButton
 from ui_widgets import DPadWidget, NeuCircleButton
+
+
+def test_button_halo_fades_close_to_the_rim(qtbot):
+    button = NeuCircleButton()
+    qtbot.addWidget(button)
+    image = QImage(button.size(), QImage.Format_RGB32)
+    background = QColor('#282828')
+    image.fill(background)
+    button.render(image, QPoint(), flags=QWidget.DrawChildren)
+
+    def contrast(offset):
+        point = button.rect().center() + QPoint(offset, offset)
+        return image.pixelColor(point).green() - background.green()
+
+    # Sample the highlight and shadow about 2 and 15 pixels beyond the circular face.
+    assert contrast(-16) > 0 > contrast(17)
+    assert abs(contrast(-25)) <= 1
+    assert abs(contrast(26)) <= 1
+
+
+def test_card_gradient_blends_neighboring_shades(window):
+    # Follow the clear strip between the left edge of the card and its controls.
+    strip = QRect(32, 100, 1, 500)
+    image = window.grab(strip).toImage()
+    column = [image.pixelColor(0, y).red() for y in range(image.height())]
+    steps = [abs(a - b) for a, b in pairwise(column)]
+    assert column[0] > column[-1]
+    max_step = 2
+    assert max(steps) <= max_step
+    assert sum(step > 0 for step in steps) > len(steps) // 6
+    assert window.grab(strip).toImage() == image
 
 
 @pytest.mark.parametrize('mode', ['compact', 'full'])

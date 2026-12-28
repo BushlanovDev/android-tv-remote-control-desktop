@@ -6,17 +6,22 @@ themes, fonts or emoji glyphs.
 """
 
 import math
+import random
+from functools import cache, lru_cache
 from typing import override
 
 from PyQt5.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import (
+    QBrush,
     QColor,
     QCursor,
     QFont,
+    QImage,
     QLinearGradient,
     QPainter,
     QPen,
     QRadialGradient,
+    QTransform,
 )
 from PyQt5.QtWidgets import (
     QAbstractButton,
@@ -29,10 +34,10 @@ from PyQt5.QtWidgets import (
 
 from icons import draw_icon
 
-CARD_TOP = '#2C2D33'
-CARD_BOTTOM = '#19191C'
+CARD_TOP = '#2D2E34'
+CARD_BOTTOM = '#18181B'
 BUTTON_TOP = '#2D2E34'
-BUTTON_BOTTOM = '#232429'
+BUTTON_BOTTOM = '#222328'
 BUTTON_PRESSED_TOP = '#1A1B20'
 BUTTON_PRESSED_BOTTOM = '#25262B'
 HOVER_COLOR = '#323339'
@@ -55,8 +60,8 @@ def s(v: float) -> int:
 # D-pad look (matched to the mockup): the disk fades into the card towards the
 # bottom-right, and the OK centre is a recessed well outlined by a light ring.
 DPAD_DISK_BOTTOM = '#1C1C21'
-DPAD_WELL_TOP = '#242429'
-DPAD_WELL_BOTTOM = '#1B1B20'
+DPAD_WELL_TOP = '#25252B'
+DPAD_WELL_BOTTOM = '#1A1A1F'
 DPAD_RING_COLOR = '#313238'
 CAPTION_COLOR = '#BCCBDD'
 # Hover/press circles sit halfway between the OK well and the disk edge.
@@ -78,23 +83,62 @@ def _ui_font(pixel_size: int, weight: QFont.Weight = QFont.Normal) -> QFont:
     return font
 
 
+@cache
+def _dither_tile() -> QBrush:
+    """Fixed monochrome noise, one 8-bit step wide in a 16-bit channel."""
+    size = 64
+    tile = QImage(size, size, QImage.Format_RGBX64)
+    for i, value in enumerate(random.Random(0).randbytes(size * size)):
+        tile.setPixelColor(i % size, i // size, QColor.fromRgba64(value, value, value, 65535))
+    return QBrush(tile)
+
+
+@lru_cache(maxsize=16)
+def _gradient_image(width: int, height: int, stops: tuple[tuple[float, str], ...]) -> QImage:
+    # Keep fractional shades until the final conversion to the screen's 8-bit channels.
+    image = QImage(width, height, QImage.Format_RGBX64)
+    gradient = QLinearGradient(0, 0, width, height)
+    for position, color in stops:
+        # Offset by half a step so the additive dither preserves the mean brightness.
+        channels = (max(0, channel - 0.5 / 255) for channel in QColor(color).getRgbF()[:3])
+        gradient.setColorAt(position, QColor.fromRgbF(*channels))
+    painter = QPainter(image)
+    painter.fillRect(image.rect(), gradient)
+    painter.setCompositionMode(QPainter.CompositionMode_Plus)
+    painter.fillRect(image.rect(), _dither_tile())
+    painter.end()
+    return image.convertToFormat(QImage.Format_RGB32)
+
+
+def surface_gradient(painter: QPainter, rect: QRectF, *stops: tuple[float, str]) -> QBrush:
+    """Anchor a dithered diagonal gradient to the surface at the display's pixel density."""
+    scale = painter.device().devicePixelRatioF()
+    image = _gradient_image(math.ceil(rect.width() * scale), math.ceil(rect.height() * scale), stops)
+    brush = QBrush(image)
+    brush.setTransform(QTransform.fromTranslate(rect.x(), rect.y()).scale(1 / scale, 1 / scale))
+    return brush
+
+
 def _paint_circle_halo(painter: QPainter, rect: QRectF, pressed: bool, enabled: bool) -> None:
     """Pair a cool upper highlight with a soft lower shadow inside the widget padding."""
     if pressed:
         return
     radius = rect.width() / 2
-    pad = min(rect.left(), rect.top())
-    offset = pad * 0.26
-    outer = radius + pad - offset
+    spread = min(rect.left(), rect.top(), radius * 0.8)
+    offset = spread * 0.28
+    inner = radius - math.sqrt(2) * offset
+    outer = radius + spread - offset
     painter.setPen(Qt.NoPen)
-    for delta, color in ((-offset, QColor(157, 162, 187, 22)), (offset, QColor(0, 0, 0, 72))):
-        if not enabled:
-            color.setAlpha(color.alpha() // 2)
+    for delta, color in ((-offset, QColor(157, 162, 187, 14)), (offset, QColor(0, 0, 0, 45))):
+        opacity = color.alphaF() if enabled else color.alphaF() / 2
         center = rect.center() + QPointF(delta, delta)
         gradient = QRadialGradient(center, outer)
-        gradient.setColorAt((radius - offset) / outer, color)
-        color.setAlpha(0)
-        gradient.setColorAt(1, color)
+        # Start at the nearest point on the rim and taper smoothly to transparent.
+        steps = 12
+        for step in range(steps + 1):
+            t = step / steps
+            color.setAlphaF(opacity * (1 - t * t) ** 4)
+            gradient.setColorAt((inner + t * (outer - inner)) / outer, color)
         painter.setBrush(gradient)
         painter.drawEllipse(center, outer, outer)
 
@@ -119,10 +163,7 @@ def _paint_body(
         painter.setBrush(QColor(HOVER_COLOR))
     else:
         top, bottom = (BUTTON_PRESSED_TOP, BUTTON_PRESSED_BOTTOM) if pressed else colors
-        gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        gradient.setColorAt(0.0, QColor(top))
-        gradient.setColorAt(1.0, QColor(bottom))
-        painter.setBrush(gradient)
+        painter.setBrush(surface_gradient(painter, rect, (0, top), (1, bottom)))
     painter.setPen(Qt.NoPen)
     painter.drawEllipse(rect)
 
@@ -533,11 +574,7 @@ class DPadWidget(QWidget):
 
         _paint_circle_halo(painter, rect, pressed=False, enabled=enabled)
 
-        body = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        body.setColorAt(0.0, QColor('#2A2B31'))
-        body.setColorAt(0.70, QColor(DPAD_DISK_BOTTOM))
-        body.setColorAt(1.0, QColor(DPAD_DISK_BOTTOM))
-        painter.setBrush(body)
+        painter.setBrush(surface_gradient(painter, rect, (0, '#2D2D34'), (0.64, DPAD_DISK_BOTTOM)))
         painter.setPen(Qt.NoPen)
         painter.drawEllipse(rect)
         _paint_rim(painter, rect, pressed=False)
@@ -693,9 +730,6 @@ class DigitPad(QWidget):
             self.height() - 2 * SHADOW_PAD,
         )
         paint_panel_shadow(painter, rect, s(26))
-        panel = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        panel.setColorAt(0, QColor(CARD_TOP))
-        panel.setColorAt(1, QColor('#202126'))
-        painter.setBrush(panel)
+        painter.setBrush(surface_gradient(painter, rect, (0, CARD_TOP), (1, '#202126')))
         painter.setPen(QPen(QColor(255, 255, 255, 14), 1))
         painter.drawRoundedRect(rect, s(26), s(26))
