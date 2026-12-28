@@ -265,6 +265,14 @@ async def test_focus_scroll(window, qtbot, monkeypatch):
     assert not ring_visible()
 
 
+@pytest.mark.parametrize('origin', [(0, 40), (48, 0), (-1280, 0)])
+def test_initial_placement_left_to_qt(window, monkeypatch, origin):
+    area = QRect(*origin, 1280, 900)
+    monkeypatch.setattr(window, '_available_area', lambda: area)
+    window._apply_geometry()
+    assert not window.testAttribute(Qt.WA_Moved)
+
+
 def test_screen_change(window, monkeypatch):
     window.show()
     window.mode_button.click()

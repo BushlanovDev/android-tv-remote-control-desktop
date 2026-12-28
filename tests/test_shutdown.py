@@ -27,3 +27,28 @@ async def test_shutdown(window, monkeypatch, qapp):
     await window._shutdown_task
     assert window._pair_task.cancelled()
     quit_app.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_with_settings_and_pairing(window, client, startup, qapp, monkeypatch):
+    quit_app = Mock()
+    monkeypatch.setattr(qapp, 'quit', quit_app)
+    window._show_settings()
+    dialog = window._settings_dialog
+    client.async_generate_cert_if_missing.return_value = True
+    window._on_search()
+    async with asyncio.timeout(2):
+        while window._dialog is None:
+            await asyncio.sleep(0)
+    assert window._dialog is not dialog
+    assert dialog.isVisible()
+    window._exit_app()
+    assert not dialog.isEnabled()
+    await window._shutdown_task
+    window._show_settings()
+    assert window._settings_dialog is dialog
+    assert not dialog.isVisible()
+    assert window._dialog is None
+    assert window._pair_task.done()
+    quit_app.assert_called_once()
+    startup.write.assert_not_called()

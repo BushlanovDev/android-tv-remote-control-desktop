@@ -5,6 +5,7 @@ from PyQt5.QtCore import QEvent, QRect, QSize, Qt
 from PyQt5.QtWidgets import QApplication, QSystemTrayIcon
 
 from main import MainWindow
+from ui_widgets import NeuCircleButton
 
 
 @pytest.fixture
@@ -52,7 +53,9 @@ def test_full_minimize(window):
 def test_tray_menu(tray_window):
     menu = tray_window.tray_icon.contextMenu()
     menu.aboutToShow.emit()
-    toggle, separator, quit_action = menu.actions()
+    toggle, settings, separator, quit_action = menu.actions()
+    assert settings.text() == 'Settings'
+    assert not settings.isCheckable()
     assert toggle.text() == 'Hide'
     assert separator.isSeparator()
     assert quit_action.text() == 'Exit'
@@ -68,6 +71,38 @@ def test_tray_menu(tray_window):
     toggle.trigger()
     assert tray_window.isVisible()
     assert not tray_window.isMinimized()
+
+
+def test_settings_while_hidden(qtbot, tray_window, startup):
+    settings = tray_window.tray_icon.contextMenu().actions()[1]
+    assert tray_window._settings_dialog is None
+    tray_window.hide()
+    settings.trigger()
+    dialog = tray_window._settings_dialog
+    qtbot.addWidget(dialog)
+    assert dialog.isVisible()
+    assert not tray_window.isVisible()
+    dialog.close_button.click()
+    assert not dialog.isVisible()
+    assert not tray_window._is_shutting_down
+    settings.trigger()
+    assert tray_window._settings_dialog is dialog
+    assert dialog.isVisible()
+    assert not tray_window.isVisible()
+    settings.trigger()
+    assert tray_window._settings_dialog is dialog
+    expected_reads = 3
+    assert startup.read.call_count == expected_reads
+    startup.write.assert_not_called()
+
+
+def test_settings_minimized(qtbot, tray_window, startup):
+    tray_window.showMinimized()
+    tray_window.tray_icon.contextMenu().actions()[1].trigger()
+    qtbot.addWidget(tray_window._settings_dialog)
+    assert tray_window.isMinimized()
+    assert tray_window._settings_dialog.isVisible()
+    startup.write.assert_not_called()
 
 
 def test_tray_click_and_close(tray_window):
@@ -93,10 +128,17 @@ def test_escape(qtbot, tray_window):
     assert not tray_window._is_shutting_down
 
 
-def test_without_tray(qtbot, window, monkeypatch):
+@pytest.mark.parametrize('expanded', [False, True])
+def test_without_tray(qtbot, window, monkeypatch, expanded):
     exit_app = Mock()
     monkeypatch.setattr(window, '_exit_app', exit_app)
     window.show()
+    if expanded:
+        window.mode_button.click()
+    assert window.tray_icon.contextMenu() is None
+    assert window._settings_dialog is None
+    buttons = window.header.findChildren(NeuCircleButton)
+    assert buttons == [window.search_button, window.mode_button, window.hide_button]
     qtbot.keyClick(window, Qt.Key_Escape)
     assert window.isMinimized()
     exit_app.assert_not_called()
@@ -108,6 +150,12 @@ def test_without_tray(qtbot, window, monkeypatch):
 async def test_tray_exit(tray_window, qapp, monkeypatch):
     quit_app = Mock()
     monkeypatch.setattr(qapp, 'quit', quit_app)
-    tray_window.tray_icon.contextMenu().actions()[-1].trigger()
+    tray_window.hide()
+    actions = tray_window.tray_icon.contextMenu().actions()
+    actions[-1].trigger()
+    actions[0].trigger()
+    assert not tray_window.isVisible()
+    tray_window.tray_icon.activated.emit(QSystemTrayIcon.Trigger)
+    assert not tray_window.isVisible()
     await tray_window._shutdown_task
     quit_app.assert_called_once()

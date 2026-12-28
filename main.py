@@ -31,6 +31,7 @@ from qasync import QEventLoop
 from full_remote import KEY_SHADOW_MARGINS, FullRemote, FullViewport
 from remote_control import DiscoveryError, PairingCancelledError, RemoteControl
 from remote_geometry import full_size, window_rect
+from settings_dialog import SettingsDialog
 from ui_widgets import (
     CARD_BOTTOM,
     CARD_TOP,
@@ -108,6 +109,7 @@ class MainWindow(QWidget):
         self._shutdown_task = None
         self._is_shutting_down = False
         self._dialog = None
+        self._settings_dialog: SettingsDialog | None = None
         self._reauth = None
         self._retry_code = False
         self._device_name: str | None = None
@@ -274,7 +276,8 @@ class MainWindow(QWidget):
             self.header.layout().setContentsMargins(10, 0, 6, 0)
         rect = window_rect(area, self.pos(), size)
         self.setFixedSize(rect.size())
-        if self.pos() != rect.topLeft():
+        # Moving before the first show overrides Qt's initial window placement.
+        if self.windowHandle() is not None and self.pos() != rect.topLeft():
             self.move(rect.topLeft())
 
     def _build_button_rows(self) -> QVBoxLayout:
@@ -464,6 +467,8 @@ class MainWindow(QWidget):
         return self.isVisible() and not self.isMinimized()
 
     def _toggle_window(self) -> None:
+        if self._is_shutting_down:
+            return
         if self._window_shown():
             self.hide()
             return
@@ -471,10 +476,19 @@ class MainWindow(QWidget):
         self.raise_()
         self.activateWindow()
 
+    def _show_settings(self) -> None:
+        if self._is_shutting_down:
+            return
+        if self._settings_dialog is None:
+            self._settings_dialog = SettingsDialog()
+        self._settings_dialog.present()
+
     def _exit_app(self) -> None:
         if self._is_shutting_down:
             return
         self._is_shutting_down = True
+        if self._settings_dialog is not None:
+            self._settings_dialog.setEnabled(False)
         self.header.setEnabled(False)
         self.compact.setEnabled(False)
         self.full_view.setEnabled(False)
@@ -483,6 +497,8 @@ class MainWindow(QWidget):
 
     async def _shutdown(self):
         try:
+            if self._settings_dialog is not None:
+                self._settings_dialog.close()
             if self._dialog:
                 self._dialog.reject()
             if self._pair_task and not self._pair_task.done():
@@ -506,6 +522,8 @@ class MainWindow(QWidget):
         toggle_action = tray_menu.addAction('Open')
         toggle_action.triggered.connect(self._toggle_window)
         tray_menu.aboutToShow.connect(lambda: toggle_action.setText('Hide' if self._window_shown() else 'Open'))
+        settings_action = tray_menu.addAction('Settings')
+        settings_action.triggered.connect(self._show_settings)
         tray_menu.addSeparator()
 
         exit_action = QAction('Exit', self)

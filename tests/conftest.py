@@ -1,11 +1,13 @@
 import os
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import PyQt5
 import pytest
 
+import autostart
 import main
 import remote_control
 
@@ -14,6 +16,14 @@ plugins = Path(PyQt5.__file__).parent / 'Qt5' / 'plugins'
 if plugins.is_dir():
     os.environ.setdefault('QT_PLUGIN_PATH', str(plugins))
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen' if sys.platform == 'darwin' else 'minimal')
+
+
+@pytest.fixture
+def startup(monkeypatch):
+    api = SimpleNamespace(read=Mock(return_value=False), write=Mock())
+    monkeypatch.setattr(autostart, 'is_enabled', api.read)
+    monkeypatch.setattr(autostart, 'set_enabled', api.write)
+    return api
 
 
 @pytest.fixture

@@ -24,6 +24,21 @@ The remote currently supports all basic functions, including volume control, cha
 
 Download the executable file for your platform from the [release page](https://github.com/BushlanovDev/android-tv-remote-control-desktop/releases) and enjoy =)
 
+## Start at login
+
+Open the tray icon's context menu and choose **Tray → Settings → Start at login**.  
+Keep the app in a permanent location, including the virtual environment if you run from source. The switch shows whether this copy is registered for your account. If it is on but the remote stays closed at login, check your system's startup permissions and login item settings.
+
+
+| Platform | Where to check the command |
+| --- | --- |
+| Windows | In Registry Editor, inspect the data of the `AndroidTVRemoteControl` value under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. Keep the key and all other values. |
+| Linux (XDG) | Check `Exec` in `$XDG_CONFIG_HOME/autostart/io.github.BushlanovDev.AndroidTVRemoteControl.desktop`. If `XDG_CONFIG_HOME` is unset, empty or relative, use `~/.config` as the base directory. |
+| macOS | Check `ProgramArguments` in `~/Library/LaunchAgents/io.github.BushlanovDev.AndroidTVRemoteControl.plist`. For an app bundle, look for the path to the `.app` after `/usr/bin/open`. |
+
+Before moving the app, turn off **Start at login**. If you've already moved it, use the table above to verify the old path and remove the old entry. Then launch the new copy and turn **Start at login** back on.
+
+
 ## 💻 Run from source code
 
 ```bash
