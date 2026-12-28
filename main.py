@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import sys
+from collections.abc import Callable
 from enum import Enum, auto
 from functools import partial
 from pathlib import Path
@@ -8,8 +9,9 @@ from typing import override
 
 import PyQt5
 from androidtvremote2 import CannotConnect, ConnectionClosed
-from PyQt5.QtCore import QRectF, QRegularExpression, QStandardPaths, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen, QRegularExpressionValidator
+from PyQt5 import sip
+from PyQt5.QtCore import QEvent, QRect, QRectF, QRegularExpression, QSize, QStandardPaths, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen, QRegularExpressionValidator, QScreen, QWindow
 from PyQt5.QtWidgets import (
     QAction,
     QApplication,
@@ -19,13 +21,16 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
+    QSizePolicy,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
 from qasync import QEventLoop
 
+from full_remote import KEY_SHADOW_MARGINS, FullRemote, FullViewport
 from remote_control import DiscoveryError, PairingCancelledError, RemoteControl
+from remote_geometry import full_size, window_rect
 from ui_widgets import (
     CARD_BOTTOM,
     CARD_TOP,
@@ -37,6 +42,7 @@ from ui_widgets import (
     DPadWidget,
     NeuCircleButton,
     NeuPill,
+    StatusLabel,
     paint_panel_shadow,
     s,
 )
@@ -95,6 +101,9 @@ class MainWindow(QWidget):
         super().__init__()
 
         self._state = ConnectionState.DISCONNECTED
+        self._expanded = False
+        self._watched_handle: QWindow | None = None
+        self._watched_screen: QScreen | None = None
         self._shutdown_task = None
         self._is_shutting_down = False
         self._dialog = None
@@ -118,21 +127,33 @@ class MainWindow(QWidget):
         self._set_remote_buttons_enabled(False)
 
     def _build_ui(self) -> None:
-        content = QVBoxLayout()
-        content.setContentsMargins(s(24 + 24), s(24 + 40), s(24 + 24), s(24 + 26))
-        content.setSpacing(s(2))
-
-        content.addLayout(self._build_header())
-        content.addLayout(self._build_button_rows())
-        content.addLayout(self._build_middle_row(), stretch=1)
+        content = QVBoxLayout(self)
+        self.header = self._build_header()
+        content.addWidget(self.header)
+        self.compact = QWidget()
+        compact_layout = QVBoxLayout(self.compact)
+        compact_layout.setContentsMargins(0, 0, 0, 0)
+        compact_layout.setSpacing(2)
+        compact_layout.addLayout(self._build_button_rows())
+        compact_layout.addLayout(self._build_middle_row(), stretch=1)
 
         dpad_row = QHBoxLayout()
         self.dpad = DPadWidget()
         self.dpad.activated.connect(self._send_key)
         dpad_row.addWidget(self.dpad, alignment=Qt.AlignHCenter)
         self._remote_buttons.append(self.dpad)
-        content.addLayout(dpad_row)
-        self.setLayout(content)
+        compact_layout.addLayout(dpad_row)
+        content.addWidget(self.compact)
+
+        self.full = FullRemote()
+        self.full.setContentsMargins(KEY_SHADOW_MARGINS)
+        self.full.key_pressed.connect(self._send_key)
+        self.full.app_requested.connect(self._launch_app)
+        self._remote_buttons.append(self.full)
+        self.full_view = FullViewport(self.full)
+        content.addWidget(self.full_view)
+        self.full_view.hide()
+        self._apply_geometry()
 
         self.digit_pad = DigitPad(292, parent=self)
         self.digit_pad.move(
@@ -141,35 +162,119 @@ class MainWindow(QWidget):
         )
         self.digit_pad.digit.connect(self._send_key)
         self.digit_pad.closed.connect(self.digit_pad.hide)
+        self.digit_pad.installEventFilter(self)
         self.digit_pad.hide()
         self._remote_buttons.append(self.digit_pad)
 
-    def _build_header(self) -> QHBoxLayout:
-        header = QHBoxLayout()
+    def _build_header(self) -> QWidget:
+        bar = QWidget()
+        header = QHBoxLayout(bar)
         header.setSpacing(0)
-        # Align the title block with the visible left circle of the button rows
-        # and the ghost search button with their right circle. The rows are
-        # 42px circles in 22px-padded widgets, the ghost pad is 7, cells are
-        # 263/3 wide: circle edges land at 22.8 and 240.2 -> margins 23 / 16.
-        header.setContentsMargins(23, 0, 16, 0)
 
         titles = QVBoxLayout()
         titles.setSpacing(s(3))
         self.title_label = QLabel('TV Remote Control')
+        self.title_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.title_label.setStyleSheet(
             f'color: {TEXT_COLOR}; font-size: {s(16)}px; background: transparent; font-family: "{FONT_FAMILIES[0]}";'
         )
-        self.search_label = QLabel('Not connected')
+        self.search_label = StatusLabel('Not connected')
         self.search_label.setStyleSheet(f'color: {TEXT_DIM_COLOR}; font-size: {s(11)}px; background: transparent;')
         titles.addWidget(self.title_label)
         titles.addWidget(self.search_label)
-        header.addLayout(titles)
+        header.addLayout(titles, stretch=1)
 
-        header.addStretch()
-        self.search_button = NeuCircleButton(36, icon='refresh', kind='ghost')
+        self.search_button = NeuCircleButton(38, icon='refresh', kind='ghost', pad=0)
+        self.search_button.set_action_name('Search for TV')
         self.search_button.clicked.connect(self._on_search)
-        header.addWidget(self.search_button, alignment=Qt.AlignTop)
-        return header
+        self.mode_button = NeuCircleButton(38, icon='show-full', kind='ghost', pad=0)
+        self.mode_button.set_action_name('Show full remote')
+        self.mode_button.clicked.connect(self._toggle_remote)
+        self.hide_button = NeuCircleButton(38, icon='minus', kind='ghost', pad=0)
+        self._update_hide_action()
+        self.hide_button.installEventFilter(self)
+        self.hide_button.clicked.connect(self._hide_or_minimize)
+        for button in (self.search_button, self.mode_button, self.hide_button):
+            header.addWidget(button)
+        return bar
+
+    def _toggle_remote(self) -> None:
+        self.digit_pad.hide()
+        self._expanded = not self._expanded
+        self.compact.setVisible(not self._expanded)
+        self.full_view.setVisible(self._expanded)
+        self.mode_button.set_icon_name('show-compact' if self._expanded else 'show-full')
+        self.mode_button.set_action_name('Show compact remote' if self._expanded else 'Show full remote')
+        self._apply_geometry()
+
+    def _update_hide_action(self) -> None:
+        self.hide_button.set_action_name('Hide to tray' if self._tray_available() else 'Minimize')
+
+    @override
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.hide_button and event.type() in (QEvent.Enter, QEvent.ToolTip):
+            self._update_hide_action()
+        if isinstance(watched, DigitPad) and event.type() in (QEvent.Show, QEvent.Hide):
+            covered = event.type() == QEvent.Show
+            if covered and self.focusWidget() in self._rocker_buttons:
+                self.setFocus()
+            for button in self._rocker_buttons:
+                button.setFocusPolicy(Qt.NoFocus if covered else Qt.StrongFocus)
+        return super().eventFilter(watched, event)
+
+    @override
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._update_hide_action()
+        handle = self.windowHandle()
+        if handle is not None:
+            if handle is not self._watched_handle:
+                self._watched_handle = handle
+                handle.screenChanged.connect(self._watch_screen)
+            self._watch_screen(handle.screen())
+
+    def _watch_screen(self, screen: QScreen | None) -> None:
+        previous = self._watched_screen
+        if screen is not previous:
+            if previous is not None and not sip.isdeleted(previous):
+                previous.availableGeometryChanged.disconnect(self._refresh_screen)
+            self._watched_screen = screen
+            if screen is not None:
+                screen.availableGeometryChanged.connect(self._refresh_screen)
+        if screen is not None:
+            self._refresh_screen()
+
+    def _refresh_screen(self) -> None:
+        if self._expanded and not self._is_shutting_down:
+            self._apply_geometry()
+
+    def _available_area(self) -> QRect:
+        handle = self.windowHandle()
+        screen = handle.screen() if handle else QApplication.screenAt(self.frameGeometry().center())
+        screen = screen or QApplication.primaryScreen()
+        return screen.availableGeometry() if screen else self.geometry()
+
+    def _apply_geometry(self) -> None:
+        area = self._available_area()
+        if self._expanded:
+            size = full_size(area)
+            # Keep key coordinates fixed while allowing their shadows inside the viewport.
+            pad = self.full.contentsMargins()
+            self.layout().setContentsMargins(44 - pad.left(), 44, 44 - pad.right(), 46 - pad.bottom())
+            self.layout().setSpacing(14 - pad.top())
+            self.header.setFixedHeight(39)
+            self.header.layout().setContentsMargins(pad.left(), 0, pad.right(), 0)
+            self.full_view.fit_height(size.height())
+        else:
+            size = QSize(WINDOW_WIDTH, WINDOW_HEIGHT)
+            self.layout().setContentsMargins(43, 58, 43, 45)
+            self.layout().setSpacing(2)
+            self.header.setFixedHeight(46)
+            self.header.layout().setContentsMargins(10, 0, 6, 0)
+        rect = window_rect(area, self.pos(), size)
+        self.setFixedSize(rect.size())
+        if self.pos() != rect.topLeft():
+            self.move(rect.topLeft())
 
     def _build_button_rows(self) -> QVBoxLayout:
         rows = QVBoxLayout()
@@ -179,10 +284,13 @@ class MainWindow(QWidget):
         first_row = QHBoxLayout()
         first_row.setSpacing(0)
         power = NeuCircleButton(icon='power', kind='accent')
+        power.set_action_name('Power')
         power.clicked.connect(partial(self._send_key, RemoteControl.POWER))
         back = NeuCircleButton(icon='back')
+        back.set_action_name('Back')
         back.clicked.connect(partial(self._send_key, RemoteControl.BACK))
         menu = NeuCircleButton(icon='menu')
+        menu.set_action_name('Menu')
         menu.clicked.connect(partial(self._send_key, RemoteControl.MENU))
         for button in (power, back, menu):
             first_row.addWidget(button, alignment=Qt.AlignHCenter)
@@ -192,10 +300,13 @@ class MainWindow(QWidget):
         second_row = QHBoxLayout()
         second_row.setSpacing(0)
         mute = NeuCircleButton(icon='mute')
+        mute.set_action_name('Mute')
         mute.clicked.connect(partial(self._send_key, RemoteControl.VOLUME_MUTE))
         home = NeuCircleButton(icon='home')
+        home.set_action_name('Home')
         home.clicked.connect(partial(self._send_key, RemoteControl.HOME))
         pad_button = NeuCircleButton()
+        pad_button.set_action_name('Toggle number pad')
         pad_button.setText('123')
         pad_button.clicked.connect(self._toggle_digit_pad)
         second_row.addWidget(mute, alignment=Qt.AlignHCenter)
@@ -218,6 +329,7 @@ class MainWindow(QWidget):
         pill_vol.top_button.clicked.connect(partial(self._send_key, RemoteControl.VOLUME_UP))
         pill_vol.bottom_button.clicked.connect(partial(self._send_key, RemoteControl.VOLUME_DOWN))
         self._remote_buttons.append(pill_vol)
+        self._rocker_buttons = (pill_ch.top_button, pill_ch.bottom_button, pill_vol.top_button, pill_vol.bottom_button)
 
         middle.addStretch(1)
         middle.addWidget(pill_ch, alignment=Qt.AlignVCenter)
@@ -245,7 +357,11 @@ class MainWindow(QWidget):
             return
         if self.digit_pad.isVisible():
             self.digit_pad.hide()
-        elif self._tray_available():
+        else:
+            self._hide_or_minimize()
+
+    def _hide_or_minimize(self) -> None:
+        if self._tray_available():
             self.hide()
         else:
             self.showMinimized()
@@ -282,10 +398,12 @@ class MainWindow(QWidget):
 
     @override
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and event.pos().y() <= DRAG_ZONE_HEIGHT:
-            handle = self.windowHandle()
-            if handle is None or not handle.startSystemMove():
-                self._drag_offset = event.globalPos() - self.frameGeometry().topLeft()
+        if event.button() == Qt.LeftButton:
+            self.setFocus(Qt.MouseFocusReason)
+            if event.pos().y() <= DRAG_ZONE_HEIGHT:
+                handle = self.windowHandle()
+                if handle is None or not handle.startSystemMove():
+                    self._drag_offset = event.globalPos() - self.frameGeometry().topLeft()
         super().mousePressEvent(event)
 
     @override
@@ -360,7 +478,9 @@ class MainWindow(QWidget):
         if self._is_shutting_down:
             return
         self._is_shutting_down = True
-        self.search_button.setEnabled(False)
+        self.header.setEnabled(False)
+        self.compact.setEnabled(False)
+        self.full_view.setEnabled(False)
         self._set_remote_buttons_enabled(False)
         self._shutdown_task = asyncio.create_task(self._shutdown())
 
@@ -427,15 +547,22 @@ class MainWindow(QWidget):
             self._reauth = self.remote_control.host
             self._on_search()
 
-    def _send_key(self, key_code: str):
+    def _send_key(self, key_code: str) -> None:
+        self._send_remote(self.remote_control.send_key, key_code)
+
+    def _launch_app(self, url: str) -> None:
+        self._send_remote(self.remote_control.launch_app, url)
+
+    def _send_remote(self, send: Callable[[str], None], value: str) -> None:
         if self._state is not ConnectionState.CONNECTED or self._is_shutting_down:
             return
         try:
-            self.remote_control.send_key(key_code)
+            send(value)
         except ConnectionClosed:
+            self.remote_control.mark_unavailable()
             self._set_connection_state(ConnectionState.RECONNECTING, 'Reconnecting...')
         except Exception:
-            _LOGGER.exception('Send key error')
+            _LOGGER.exception('Failed to send remote command %s', value)
 
     def _on_search(self):
         if self._is_shutting_down or (self._pair_task and not self._pair_task.done()):

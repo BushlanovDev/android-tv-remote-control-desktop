@@ -125,6 +125,26 @@ class RemoteControl:
     DPAD_CENTER: str = 'DPAD_CENTER'
     CHANNEL_UP: str = 'CHANNEL_UP'
     CHANNEL_DOWN: str = 'CHANNEL_DOWN'
+    INFO: str = 'INFO'
+    LAST_CHANNEL: str = 'LAST_CHANNEL'
+    TV_TELETEXT: str = 'TV_TELETEXT'
+    BOOKMARK: str = 'BOOKMARK'
+    TV_INPUT: str = 'TV_INPUT'
+    GUIDE: str = 'GUIDE'
+    PROG_RED: str = 'PROG_RED'
+    PROG_GREEN: str = 'PROG_GREEN'
+    PROG_YELLOW: str = 'PROG_YELLOW'
+    PROG_BLUE: str = 'PROG_BLUE'
+    MEDIA_PLAY_PAUSE: str = 'MEDIA_PLAY_PAUSE'
+    MEDIA_REWIND: str = 'MEDIA_REWIND'
+    MEDIA_FAST_FORWARD: str = 'MEDIA_FAST_FORWARD'
+    MEDIA_RECORD: str = 'MEDIA_RECORD'
+    MEDIA_STOP: str = 'MEDIA_STOP'
+    MEDIA_PREVIOUS: str = 'MEDIA_PREVIOUS'
+    MEDIA_NEXT: str = 'MEDIA_NEXT'
+    TV_RADIO_SERVICE: str = 'TV_RADIO_SERVICE'
+    CAPTIONS: str = 'CAPTIONS'
+    MEDIA_AUDIO_TRACK: str = 'MEDIA_AUDIO_TRACK'
     DIGIT_0: str = '0'
     DIGIT_1: str = '1'
     DIGIT_2: str = '2'
@@ -226,10 +246,19 @@ class RemoteControl:
             return
         self.remote.send_key_command(key_code)
 
+    def launch_app(self, url: str) -> None:
+        if self.remote is None:
+            return
+        self.remote.send_launch_app_command(url)
+
     def device_info(self) -> DeviceInfo | None:
         if self.remote is None:
             return None
         return self.remote.device_info
+
+    def mark_unavailable(self) -> None:
+        """Record a lost connection while the current client keeps reconnecting."""
+        self.available = False
 
     def disconnect(self) -> None:
         self._generation += 1

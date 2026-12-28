@@ -17,7 +17,7 @@ Click the Search button to find a TV. The application scans your local network f
 The remote currently supports all basic functions, including volume control, channel switching, opening the TV menu, and turning off the TV.
 
 <div align="center">
-  <img src="https://github.com/BushlanovDev/android-tv-remote-control-desktop/blob/main/resources/screenshot.png?raw=true" alt="Android TV Remote Control Desktop Screenshot" width="800" />
+  <img src="https://github.com/BushlanovDev/android-tv-remote-control-desktop/blob/main/resources/screenshot.png?raw=true" alt="Android TV Remote Control for Desktop" width="800" />
 </div>
 
 ## 🚀 Quick Start
@@ -47,7 +47,7 @@ python main.py
 ```bash
 pip install pyinstaller # or pip install auto-py-to-exe for use gui
 
-pyinstaller --noconfirm --onedir --windowed --icon "./resources/icon32.ico" --add-data "./resources/icon32.ico:resources" --hidden-import "zeroconf._utils.ipaddress" --hidden-import "zeroconf._handlers.answers"  "./main.py"
+pyinstaller --noconfirm --onedir --windowed --icon "./resources/icon32.ico" --add-data "./resources/icon32.ico:resources" --add-data "resources/icons:resources/icons" --hidden-import "zeroconf._utils.ipaddress" --hidden-import "zeroconf._handlers.answers"  "./main.py"
 ```
 
 ## Application data

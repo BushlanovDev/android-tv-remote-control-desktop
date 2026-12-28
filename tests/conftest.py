@@ -36,3 +36,26 @@ def window(qtbot, tmp_path, monkeypatch, client):
     qtbot.addWidget(window, before_close_func=lambda w: setattr(w, '_is_shutting_down', True))
     window.remote_control.find_android_tv = AsyncMock(return_value=['192.0.2.1'])
     return window
+
+
+@pytest.fixture
+def expected_rows() -> tuple[tuple[str, ...], ...]:
+    text = """
+    POWER . VOLUME_MUTE
+    1 2 3
+    4 5 6
+    7 8 9
+    INFO 0 LAST_CHANNEL
+
+    MENU DPAD_UP BACK
+    DPAD_LEFT DPAD_CENTER DPAD_RIGHT
+    TV_TELETEXT DPAD_DOWN BOOKMARK
+    VOLUME_UP TV_INPUT CHANNEL_UP
+    VOLUME_DOWN GUIDE CHANNEL_DOWN
+    PROG_RED PROG_GREEN PROG_YELLOW PROG_BLUE
+    MEDIA_PLAY_PAUSE MEDIA_REWIND MEDIA_FAST_FORWARD MEDIA_RECORD
+    MEDIA_STOP MEDIA_PREVIOUS MEDIA_NEXT TV_RADIO_SERVICE
+    SUBPAGE CAPTIONS REVEAL MEDIA_AUDIO_TRACK
+    https://www.netflix.com/title https://www.disneyplus.com https://www.youtube.com HOME
+    """
+    return tuple(tuple(row.split()) for row in text.strip().splitlines())

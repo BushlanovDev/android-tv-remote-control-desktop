@@ -1,8 +1,8 @@
 from unittest.mock import Mock
 
 import pytest
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QSystemTrayIcon
+from PyQt5.QtCore import QEvent, QRect, QSize, Qt
+from PyQt5.QtWidgets import QApplication, QSystemTrayIcon
 
 from main import MainWindow
 
@@ -16,6 +16,37 @@ def tray_window(qtbot, tmp_path, monkeypatch):
     qtbot.addWidget(window)
     window.show()
     return window
+
+
+def test_full_tray(tray_window, monkeypatch):
+    tray_window.mode_button.click()
+    assert tray_window.hide_button.toolTip() == 'Hide to tray'
+    tray_window.hide_button.click()
+    assert not tray_window.isVisible()
+    monkeypatch.setattr(tray_window, '_available_area', lambda: QRect(0, 0, 1280, 537))
+    tray_window._toggle_window()
+    assert tray_window.full.isVisible()
+    assert not tray_window.isMinimized()
+    assert tray_window.size() == QSize(340, 537)
+
+
+def test_hide_action_tracks_tray(tray_window, monkeypatch):
+    button = tray_window.hide_button
+    with monkeypatch.context() as patch:
+        patch.setattr(QSystemTrayIcon, 'isSystemTrayAvailable', lambda: False)
+        QApplication.sendEvent(button, QEvent(QEvent.Enter))
+        assert button.toolTip() == button.accessibleName() == 'Minimize'
+        tray_window.hide()
+    tray_window._toggle_window()
+    assert button.toolTip() == button.accessibleName() == 'Hide to tray'
+
+
+def test_full_minimize(window):
+    window.show()
+    window.mode_button.click()
+    assert window.hide_button.toolTip() == 'Minimize'
+    window.hide_button.click()
+    assert window.isMinimized()
 
 
 def test_tray_menu(tray_window):
