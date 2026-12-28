@@ -10,7 +10,18 @@ from typing import override
 import PyQt5
 from androidtvremote2 import CannotConnect, ConnectionClosed
 from PyQt5 import sip
-from PyQt5.QtCore import QEvent, QLockFile, QRect, QRectF, QRegularExpression, QSize, QStandardPaths, Qt, pyqtSignal
+from PyQt5.QtCore import (
+    QEvent,
+    QLockFile,
+    QRect,
+    QRectF,
+    QRegularExpression,
+    QSize,
+    QStandardPaths,
+    Qt,
+    QTimer,
+    pyqtSignal,
+)
 from PyQt5.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen, QRegularExpressionValidator, QScreen, QWindow
 from PyQt5.QtWidgets import (
     QAction,
@@ -29,8 +40,8 @@ from PyQt5.QtWidgets import (
 from qasync import QEventLoop
 
 from full_remote import KEY_SHADOW_MARGINS, FullRemote, FullViewport
-from preferences import read_start_in_tray
-from remote_control import DiscoveryError, PairingCancelledError, RemoteControl
+from preferences import read_auto_connect, read_last_ip, read_start_in_tray, write_last_ip
+from remote_control import CertificateError, DiscoveryError, PairingCancelledError, RemoteControl
 from remote_geometry import full_size, window_rect
 from settings_dialog import SettingsDialog
 from ui_widgets import (
@@ -52,6 +63,7 @@ from ui_widgets import (
 
 _LOGGER = logging.getLogger(__name__)
 
+RETRY_MS = 20_000
 WINDOW_MARGIN = s(24)  # transparent frame around the card, room for the painted shadow
 CARD_RADIUS = s(30)
 WINDOW_WIDTH = s(388)
@@ -127,6 +139,13 @@ class MainWindow(QWidget):
         self._retry_code = False
         self._device_name: str | None = None
         self._pair_task: asyncio.Task | None = None
+        self._auto_connect = False
+        self._auto_searching = False
+        self._retry_timer = QTimer(self)
+        self._retry_timer.setSingleShot(True)
+        self._retry_timer.setInterval(RETRY_MS)
+        self._retry_timer.setTimerType(Qt.PreciseTimer)
+        self._retry_timer.timeout.connect(self._start_auto_connect)
         self._remote_buttons: list[QWidget] = []
         self._drag_offset = None
         self.remote_control = RemoteControl(data_dir / 'keys')
@@ -502,12 +521,14 @@ class MainWindow(QWidget):
             return
         if self._settings_dialog is None:
             self._settings_dialog = SettingsDialog(self._settings_path)
+            self._settings_dialog.auto_connect_changed.connect(self._set_auto_connect)
         self._settings_dialog.present()
 
     def _exit_app(self) -> None:
         if self._is_shutting_down:
             return
         self._is_shutting_down = True
+        self._retry_timer.stop()
         if self._settings_dialog is not None:
             self._settings_dialog.setEnabled(False)
         self.header.setEnabled(False)
@@ -600,11 +621,44 @@ class MainWindow(QWidget):
         except Exception:
             _LOGGER.exception('Failed to send remote command %s', value)
 
+    def load_auto_connect(self) -> None:
+        try:
+            self._set_auto_connect(read_auto_connect(self._settings_path))
+        except OSError:
+            _LOGGER.exception('Cannot read auto connect setting')
+
+    def _set_auto_connect(self, enabled: bool) -> None:
+        self._auto_connect = enabled
+        if enabled:
+            self._start_auto_connect()
+        else:
+            self._retry_timer.stop()
+            if self._auto_searching and self._pair_task:
+                self._pair_task.cancel()
+
+    def _start_auto_connect(self) -> None:
+        if self._auto_connect and self.search_button.isEnabled() and not self.remote_control.host:
+            self._start_pair(automatic=True)
+
+    def _schedule_retry(self) -> None:
+        if self._auto_connect and not self._is_shutting_down and not self.remote_control.host:
+            _LOGGER.info('Retrying auto connect in %d seconds', RETRY_MS // 1000)
+            self._retry_timer.start()
+
     def _on_search(self):
+        self._start_pair(automatic=False)
+
+    def _start_pair(self, *, automatic: bool) -> None:
         if self._is_shutting_down or (self._pair_task and not self._pair_task.done()):
             return
+        self._retry_timer.stop()
         self.search_button.setEnabled(False)
-        self._pair_task = asyncio.create_task(self._pair())
+        self._pair_task = asyncio.create_task(self._pair(automatic))
+
+    async def _request_auto_pairing_code(self) -> str:
+        if not self._auto_connect:
+            raise PairingCancelledError
+        return await self._request_pairing_code()
 
     async def _request_pairing_code(self) -> str:
         dialog = QInputDialog(self)
@@ -649,30 +703,67 @@ class MainWindow(QWidget):
             return None
         return addresses[0]
 
-    async def _pair(self):
-        self.search_button.setEnabled(False)
+    async def _try_saved(self) -> bool:
         try:
+            host = read_last_ip(self._settings_path)
+        except OSError:
+            _LOGGER.exception('Cannot read saved TV address')
+            return False
+        if not host:
+            return False
+        self._set_connection_state(ConnectionState.PAIRING, 'Connecting...')
+        return await self.remote_control.try_saved(host)
+
+    async def _connect_tv(self, automatic: bool) -> None:
+        if automatic and not self._auto_connect:
+            return
+        self._auto_searching = automatic
+        if not (automatic and await self._try_saved()):
             host = await self._target()
             if not host:
+                self._schedule_retry()
                 return
+            # From here on pairing may write certificates or wait for the user.
+            self._auto_searching = False
             self._reauth = None
             self._device_name = None
             self._retry_code = False
             self._set_connection_state(ConnectionState.PAIRING, f'Pair to {host}')
-            await self.remote_control.pair(host, self._request_pairing_code)
-            info = self.remote_control.device_info() or {}
-            self._device_name = ' '.join(filter(None, [info.get('manufacturer'), info.get('model')])) or host
+            request_code = self._request_auto_pairing_code if automatic else self._request_pairing_code
+            await self.remote_control.pair(host, request_code)
+        host = self.remote_control.host
+        info = self.remote_control.device_info() or {}
+        self._device_name = ' '.join(filter(None, [info.get('manufacturer'), info.get('model')])) or host
+        self._restore_state()
+        try:
+            write_last_ip(self._settings_path, host)
+        except (OSError, ValueError):
+            _LOGGER.exception('Cannot save TV address')
+
+    async def _pair(self, automatic: bool = False):
+        self.search_button.setEnabled(False)
+        try:
+            await self._connect_tv(automatic)
+        except asyncio.CancelledError:
             self._restore_state()
+            if automatic and self._auto_connect and not self._is_shutting_down:
+                asyncio.get_running_loop().call_soon(self._start_auto_connect)
+            raise
+        except CertificateError:
+            _LOGGER.exception('Cannot use certificate files')
+            self._restore_state(ConnectionState.ERROR, 'Check certificate files')
         except PairingCancelledError:
             self._restore_state()
-        except (CannotConnect, ConnectionClosed, TimeoutError, DiscoveryError, OSError) as exc:
+        except (CannotConnect, ConnectionClosed, DiscoveryError, OSError) as exc:
             _LOGGER.warning('Connection error: %s', exc)
             labels = {CannotConnect: 'Cannot connect', ConnectionClosed: 'Connection closed', TimeoutError: 'Timed out'}
             self._restore_state(ConnectionState.ERROR, labels.get(type(exc), 'Network error'))
+            self._schedule_retry()
         except Exception:
             _LOGGER.exception('Unexpected connection error')
             self._restore_state(ConnectionState.ERROR, 'Error')
         finally:
+            self._auto_searching = False
             if not self._is_shutting_down:
                 self.search_button.setEnabled(True)
                 if self._reauth:
@@ -699,6 +790,8 @@ def run_remote(app: QApplication, data_dir: Path) -> int:
         _LOGGER.exception('Cannot initialize certificates')
         window._set_connection_state(ConnectionState.ERROR, 'Check certificate files')
         window.search_button.setEnabled(False)
+    else:
+        loop.call_soon(window.load_auto_connect)
     window.show_on_startup()
 
     with loop:

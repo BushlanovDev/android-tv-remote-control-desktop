@@ -4,7 +4,35 @@ from unittest.mock import Mock
 
 import pytest
 
-from preferences import read_start_in_tray, write_start_in_tray
+from preferences import (
+    read_auto_connect,
+    read_last_ip,
+    read_start_in_tray,
+    write_auto_connect,
+    write_last_ip,
+    write_start_in_tray,
+)
+
+
+def test_connect_preferences(tmp_path):
+    path = tmp_path / 'settings.ini'
+    assert not read_auto_connect(path)
+    assert read_last_ip(path) is None
+    write_auto_connect(path, True)
+    write_last_ip(path, '192.0.2.1')
+    write_start_in_tray(path, True)
+    assert read_auto_connect(path)
+    write_auto_connect(path, False)
+    assert not read_auto_connect(path)
+    assert read_start_in_tray(path)
+    assert read_last_ip(path) == '192.0.2.1'
+
+
+@pytest.mark.parametrize('address', ['bad', '::1', '192.0.2.999', 'tv.local'])
+def test_invalid_saved_ip(tmp_path, address):
+    path = tmp_path / 'settings.ini'
+    path.write_text(f'[General]\nlast_ip={address}\n', encoding='utf-8')
+    assert read_last_ip(path) is None
 
 
 def test_tray_preference_round_trip(tmp_path):

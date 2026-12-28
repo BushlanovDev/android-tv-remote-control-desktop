@@ -1,5 +1,5 @@
 import asyncio
-from unittest.mock import MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from PyQt5.QtCore import QEvent, QRect, QSize, Qt
@@ -7,7 +7,7 @@ from PyQt5.QtWidgets import QApplication, QSystemTrayIcon
 
 import main
 from main import MainWindow
-from preferences import read_start_in_tray, write_start_in_tray
+from preferences import read_start_in_tray, write_auto_connect, write_start_in_tray
 from remote_control import PairingCancelledError
 from ui_widgets import NeuCircleButton
 
@@ -88,6 +88,43 @@ def launch_remote(qtbot, remote_app, tmp_path, monkeypatch):
         return windows[0], shows.call_count
 
     return launch
+
+
+@pytest.mark.parametrize('hidden', [True, False])
+@pytest.mark.parametrize('mode', ['enabled', 'default', 'broken_keys', 'broken_settings'])
+@pytest.mark.usefixtures('client')
+def test_auto_connect_startup(remote_app, tmp_path, monkeypatch, hidden, mode):
+    path = tmp_path / 'settings.ini'
+    write_start_in_tray(path, hidden)
+    if mode != 'default':
+        write_auto_connect(path, True)
+    if mode == 'broken_keys':
+        (tmp_path / 'keys').mkdir()
+        (tmp_path / 'keys' / 'cert.pem').touch()
+    if mode == 'broken_settings':
+        path.write_text('broken', encoding='utf-8')
+    monkeypatch.setattr(QSystemTrayIcon, 'isSystemTrayAvailable', lambda: True)
+    monkeypatch.setattr(QSystemTrayIcon, 'show', lambda self: None)
+    monkeypatch.setattr(QSystemTrayIcon, 'isVisible', lambda self: True)
+    find = AsyncMock(return_value=['192.0.2.1'])
+    monkeypatch.setattr(main.RemoteControl, 'find_android_tv', find)
+    original = MainWindow.show_on_startup
+    states = []
+
+    def finish(window):
+        states.append((window.isVisible(), window.dpad.isEnabled()))
+        window._exit_app()
+
+    def start(window):
+        original(window)
+        loop.call_later(0.05, finish, window)
+
+    loop = main.QEventLoop(remote_app)
+    monkeypatch.setattr(main, 'QEventLoop', lambda app: loop)
+    monkeypatch.setattr(MainWindow, 'show_on_startup', start)
+    main.run_remote(remote_app, tmp_path)
+    assert states == [(not hidden or mode == 'broken_settings', mode == 'enabled')]
+    assert find.await_count == int(mode == 'enabled')
 
 
 @pytest.mark.parametrize(

@@ -104,6 +104,8 @@ def test_dialog_keyboard(dialog, qtbot):
     qtbot.keyClick(dialog.toggle, Qt.Key_Tab)
     assert dialog.tray_toggle.hasFocus()
     qtbot.keyClick(dialog.tray_toggle, Qt.Key_Tab)
+    assert dialog.auto_toggle.hasFocus()
+    qtbot.keyClick(dialog.auto_toggle, Qt.Key_Tab)
     assert dialog.close_button.hasFocus()
     qtbot.keyClick(dialog.close_button, Qt.Key_Escape)
     assert not dialog.isVisible()
@@ -153,6 +155,7 @@ def test_tray_read_error(dialog, tmp_path):
     dialog.present()
     assert dialog.toggle.isEnabled()
     assert not dialog.tray_toggle.isEnabled()
+    assert not dialog.auto_toggle.isEnabled()
     assert not dialog.tray_toggle.isChecked()
     assert 'Could not' in dialog.tray_toggle.hint.text()
     dialog.present()
@@ -161,6 +164,38 @@ def test_tray_read_error(dialog, tmp_path):
     dialog.present()
     assert dialog.tray_toggle.isEnabled()
     assert dialog.tray_toggle.isChecked()
+
+
+def test_auto_connect_toggle(dialog, qtbot, tmp_path):
+    changes = []
+    dialog.auto_connect_changed.connect(changes.append)
+    dialog.present()
+    toggle = dialog.auto_toggle
+    assert toggle.accessibleName() == 'Auto connect'
+    assert not toggle.isChecked()
+    assert toggle.hint.height() >= toggle.hint.heightForWidth(toggle.hint.width())
+    qtbot.keyClick(toggle, Qt.Key_Space)
+    assert settings_dialog.read_auto_connect(tmp_path / 'settings.ini')
+    dialog.close()
+    dialog.present()
+    assert toggle.isChecked()
+    assert changes == [True]
+    toggle.click()
+    assert changes == [True, False]
+
+
+def test_auto_connect_write_error(dialog, monkeypatch):
+    def fail(path, enabled):
+        raise OSError
+
+    changes = []
+    dialog.auto_connect_changed.connect(changes.append)
+    dialog.present()
+    monkeypatch.setattr(settings_dialog, 'write_auto_connect', fail)
+    dialog.auto_toggle.click()
+    assert not dialog.auto_toggle.isChecked()
+    assert 'Could not' in dialog.auto_toggle.hint.text()
+    assert changes == []
 
 
 def test_tray_write_error(dialog, monkeypatch):

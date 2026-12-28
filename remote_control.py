@@ -2,6 +2,8 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from ssl import SSLError
+from stat import S_ISREG
 
 from androidtvremote2 import (
     AndroidTVRemote,
@@ -17,6 +19,8 @@ _LOGGER = logging.getLogger(__name__)
 
 
 SEARCH_TIMEOUT = 10
+DIRECT_TIMEOUT = 3
+CONNECT_TIMEOUT = 10
 SETTLE_TIME = 0.5
 RETRY_DELAY = 0.5
 REQUEST_MS = 3000
@@ -28,11 +32,15 @@ CodeProvider = Callable[[], Awaitable[str]]
 
 
 class PairingCancelledError(Exception):
-    """User dismissed the code dialog."""
+    """The user dismissed the dialog or disabled automatic pairing."""
 
 
 class DiscoveryError(Exception):
     """Network discovery failed."""
+
+
+class CertificateError(OSError):
+    """Local pairing files cannot be read or created."""
 
 
 class _Discovery:
@@ -178,7 +186,13 @@ class RemoteControl:
         start = asyncio.get_running_loop().time()
         _LOGGER.info('Searching for Android TV...')
         search = _Discovery()
-        async with AsyncZeroconf() as zc:
+        try:
+            discovery = AsyncZeroconf()
+        except RuntimeError as exc:
+            if not str(exc).startswith('No interfaces to listen on'):
+                raise
+            raise DiscoveryError('No network interfaces available') from exc
+        async with discovery as zc:
             await search.browse(zc.zeroconf)
         found = list(dict.fromkeys(ip for ips in search.addresses.values() for ip in ips))
         _LOGGER.info(
@@ -191,17 +205,50 @@ class RemoteControl:
             raise DiscoveryError('Cannot resolve Android TV services')
         return found
 
-    async def pair(self, host: str, callback: CodeProvider) -> None:
+    async def try_saved(self, host: str) -> bool:
+        """Only reuse an existing pairing. A saved IP can now belong to another device."""
+        try:
+            if not all(S_ISREG((self.keys / name).stat().st_mode) for name in ('cert.pem', 'key.pem')):
+                return False
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise CertificateError('Cannot check certificate files') from exc
+        _LOGGER.info('Trying saved TV address')
+        try:
+            async with asyncio.timeout(DIRECT_TIMEOUT):
+                await self.pair(host, None)
+        except CertificateError:
+            raise
+        except (CannotConnect, ConnectionClosed, InvalidAuth, OSError) as exc:
+            _LOGGER.info('Saved address failed (%s), starting discovery', type(exc).__name__)
+            return False
+        return True
+
+    async def pair(self, host: str, callback: CodeProvider | None) -> None:
         self.disconnect()
         self.host = host
         try:
             await self._connect(host, callback)
-        except (Exception, asyncio.CancelledError):
+        except (Exception, asyncio.CancelledError) as exc:
             self.disconnect()
+            if isinstance(exc, (SSLError, PermissionError, FileNotFoundError)):
+                raise CertificateError('Cannot read certificate files') from exc
             raise
         self.available = True
 
-    async def _connect(self, host: str, callback: CodeProvider):
+    async def _prepare_pairing(self, callback: CodeProvider) -> None:
+        try:
+            if (self.keys / 'cert.pem').exists() != (self.keys / 'key.pem').exists():
+                raise OSError('Incomplete certificate pair')
+            generated = await self.remote.async_generate_cert_if_missing()
+        except OSError as exc:
+            raise CertificateError('Cannot prepare certificate files') from exc
+        if generated:
+            _LOGGER.info('Generated new certificate')
+            await self._pair(callback)
+
+    async def _connect(self, host: str, callback: CodeProvider | None):
         generation = self._generation
 
         self.remote = AndroidTVRemote(
@@ -211,11 +258,8 @@ class RemoteControl:
             host,
         )
 
-        if (self.keys / 'cert.pem').exists() != (self.keys / 'key.pem').exists():
-            raise OSError('Incomplete certificate pair')
-        if await self.remote.async_generate_cert_if_missing():
-            _LOGGER.info('Generated new certificate')
-            await self._pair(callback)
+        if callback is not None:
+            await self._prepare_pairing(callback)
 
         self.remote.add_is_on_updated_callback(self._is_on_updated)
         self.remote.add_current_app_updated_callback(self._current_app_updated)
@@ -226,14 +270,14 @@ class RemoteControl:
 
         while True:
             try:
-                await self.remote.async_connect()
+                async with asyncio.timeout(CONNECT_TIMEOUT):
+                    await self.remote.async_connect()
                 break
             except InvalidAuth as exc:
+                if callback is None:
+                    raise
                 _LOGGER.error('Need to pair again. Error: %s', exc)
                 await self._pair(callback)
-            except (CannotConnect, ConnectionClosed) as exc:
-                _LOGGER.error('Cannot connect. Error: %s', exc)
-                raise
 
         self.remote.keep_reconnecting(invalid_auth_callback=lambda: self._invalid_auth(generation))
 
@@ -271,7 +315,8 @@ class RemoteControl:
     async def _pair(self, callback: CodeProvider) -> None:
         for attempt in range(PAIR_ATTEMPTS):
             try:
-                await self.remote.async_start_pairing()
+                async with asyncio.timeout(CONNECT_TIMEOUT):
+                    await self.remote.async_start_pairing()
                 while True:
                     pairing_code = await callback()
                     try:

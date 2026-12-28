@@ -26,12 +26,19 @@ Download the executable file for your platform from the [release page](https://g
 
 ## Startup settings
 
-Open the tray icon's context menu and choose **Settings**. The two switches work independently.
+Open the tray icon's context menu and choose **Settings**. The three switches work independently.
 
 - **Start at login** launches the app when you sign in.
 - **Start in tray** keeps the remote hidden on the next launch, whether you start it manually or at login. Click the tray icon or choose **Open** to show the remote. To restart the app, choose **Exit** first.
+- **Auto connect** starts a connection attempt when you turn it on and each time the app launches, including in the tray. It is off by default.
 
 By default the remote opens in a window. If the tray or icon is unavailable, the window opens even when **Start in tray** is on. Your preference is saved for future launches.
+
+### Automatic connection
+
+After a successful connection, the app remembers the TV's IPv4 address. With **Auto connect** on, it tries that address for up to 3 seconds using the existing pairing. If the address is missing or the attempt fails, it searches the local network for up to 10 seconds. If pairing is required, enter the code shown on the TV. Cancelling the prompt stops retries until you search again, re-enable **Auto connect** or restart the app.
+
+If no TV is found or a temporary network error occurs, the app waits 20 seconds before trying again. Click **Search** during the wait to scan immediately. Turning off **Auto connect** stops automatic searches and retries. An established connection still recovers automatically if interrupted.
 
 ### Managing start at login
 
@@ -75,7 +82,7 @@ pyinstaller --noconfirm --onedir --windowed --icon "./resources/icon32.ico" --ad
 
 ## Application data
 
-The app stores `keys/cert.pem`, `keys/key.pem`, `app.log` and the **Start in tray** preference (`settings.ini`) under `AndroidTVRemoteControl` in the local application data directory (`%LOCALAPPDATA%` on Windows, `~/.local/share` by default on Linux, `~/Library/Application Support` on macOS). Keep both PEM files together and private.
+The app stores `keys/cert.pem`, `keys/key.pem`, `app.log` and `settings.ini` under `AndroidTVRemoteControl` in the local application data directory (`%LOCALAPPDATA%` on Windows, `~/.local/share` by default on Linux, `~/Library/Application Support` on macOS). The settings file contains **Start in tray**, **Auto connect** and the last successfully connected TV's IPv4 address. Keep both PEM files together and private.
 
 ## Tests
 

@@ -1,13 +1,14 @@
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import override
 
-from PyQt5.QtCore import QPoint, QRectF, Qt
+from PyQt5.QtCore import QPoint, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QCursor, QPainter
 from PyQt5.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QVBoxLayout
 
 import autostart
-from preferences import read_start_in_tray, write_start_in_tray
+from preferences import read_auto_connect, read_start_in_tray, write_auto_connect, write_start_in_tray
 from remote_geometry import window_rect
 from ui_widgets import (
     ACCENT_COLOR,
@@ -29,6 +30,7 @@ from ui_widgets import (
 logger = logging.getLogger(__name__)
 _HINT = 'Launch the app when I sign in.'
 _TRAY_HINT = 'Hide the remote on startup.'
+_AUTO_HINT = 'Connect on startup and retry after 20 seconds if needed.'
 _CONFLICT = 'Another startup entry exists. Check your login items.'
 _READ_ERROR = 'Could not read startup settings. Reopen Settings to retry.'
 _WRITE_ERROR = 'Could not update startup settings. Try again.'
@@ -49,6 +51,7 @@ class SettingsToggle(RemoteButton):
         self.setCheckable(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAccessibleName(title)
+        self.default_hint = hint
         self.hint = _label(hint, s(13), TEXT_DIM_COLOR)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 68, 14)
@@ -77,6 +80,8 @@ class SettingsToggle(RemoteButton):
 
 
 class SettingsDialog(QDialog):
+    auto_connect_changed = pyqtSignal(bool)
+
     def __init__(self, settings_path: Path) -> None:
         super().__init__(None, Qt.FramelessWindowHint)
         self._settings_path = settings_path
@@ -94,7 +99,9 @@ class SettingsDialog(QDialog):
         self.toggle.clicked.connect(self._apply)
         self.hint = self.toggle.hint
         self.tray_toggle = SettingsToggle('Start in tray', _TRAY_HINT)
-        self.tray_toggle.clicked.connect(self._apply_tray)
+        self.tray_toggle.clicked.connect(lambda enabled: self._save(self.tray_toggle, write_start_in_tray, enabled))
+        self.auto_toggle = SettingsToggle('Auto connect', _AUTO_HINT)
+        self.auto_toggle.clicked.connect(self._apply_auto_connect)
 
         header = QHBoxLayout()
         header.setContentsMargins(8, 0, 0, 0)
@@ -106,12 +113,15 @@ class SettingsDialog(QDialog):
         layout.addLayout(header)
         layout.addWidget(self.toggle)
         layout.addWidget(self.tray_toggle)
+        layout.addWidget(self.auto_toggle)
         self.setTabOrder(self.toggle, self.tray_toggle)
-        self.setTabOrder(self.tray_toggle, self.close_button)
+        self.setTabOrder(self.tray_toggle, self.auto_toggle)
+        self.setTabOrder(self.auto_toggle, self.close_button)
 
     def present(self) -> None:
         self._refresh()
-        self._refresh_tray()
+        self._load(self.tray_toggle, read_start_in_tray)
+        self._load(self.auto_toggle, read_auto_connect)
         screen = QApplication.screenAt(self.geometry().center()) if self.testAttribute(Qt.WA_WState_Created) else None
         if screen:
             origin = self.pos()
@@ -136,26 +146,31 @@ class SettingsDialog(QDialog):
         self.layout().activate()
         toggle.layout().activate()
 
-    def _refresh_tray(self) -> None:
+    def _load(self, toggle: SettingsToggle, read: Callable[[Path], bool]) -> None:
         try:
-            checked = read_start_in_tray(self._settings_path)
+            checked = read(self._settings_path)
         except OSError:
-            logger.exception('Could not read start in tray setting')
-            self.tray_toggle.setChecked(False)
-            self._show_status(self.tray_toggle, 'Could not read tray setting. Reopen Settings to retry.', enabled=False)
+            logger.exception('Could not read %s', toggle.accessibleName())
+            toggle.setChecked(False)
+            self._show_status(toggle, 'Could not read setting. Reopen Settings to retry.', enabled=False)
             return
-        self.tray_toggle.setChecked(checked)
-        self._show_status(self.tray_toggle, _TRAY_HINT)
+        toggle.setChecked(checked)
+        self._show_status(toggle, toggle.default_hint)
 
-    def _apply_tray(self, enabled: bool) -> None:
+    def _save(self, toggle: SettingsToggle, write: Callable[[Path, bool], None], enabled: bool) -> bool:
         try:
-            write_start_in_tray(self._settings_path, enabled)
+            write(self._settings_path, enabled)
         except OSError:
-            logger.exception('Could not update start in tray setting')
-            self.tray_toggle.setChecked(not enabled)
-            self._show_status(self.tray_toggle, 'Could not update tray setting. Try again.')
-            return
-        self._show_status(self.tray_toggle, _TRAY_HINT)
+            logger.exception('Could not update %s', toggle.accessibleName())
+            toggle.setChecked(not enabled)
+            self._show_status(toggle, 'Could not update setting. Try again.')
+            return False
+        self._show_status(toggle, toggle.default_hint)
+        return True
+
+    def _apply_auto_connect(self, enabled: bool) -> None:
+        if self._save(self.auto_toggle, write_auto_connect, enabled):
+            self.auto_connect_changed.emit(enabled)
 
     def _refresh(self) -> bool | None:
         try:
