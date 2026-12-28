@@ -29,6 +29,7 @@ from PyQt5.QtWidgets import (
 from qasync import QEventLoop
 
 from full_remote import KEY_SHADOW_MARGINS, FullRemote, FullViewport
+from preferences import read_start_in_tray
 from remote_control import DiscoveryError, PairingCancelledError, RemoteControl
 from remote_geometry import full_size, window_rect
 from settings_dialog import SettingsDialog
@@ -110,7 +111,7 @@ class MainWindow(QWidget):
     availability_changed = pyqtSignal(bool)
     invalid_auth = pyqtSignal()
 
-    def __init__(self, keys: Path):
+    def __init__(self, data_dir: Path):
         super().__init__()
 
         self._state = ConnectionState.DISCONNECTED
@@ -120,6 +121,7 @@ class MainWindow(QWidget):
         self._shutdown_task = None
         self._is_shutting_down = False
         self._dialog = None
+        self._settings_path = data_dir / 'settings.ini'
         self._settings_dialog: SettingsDialog | None = None
         self._reauth = None
         self._retry_code = False
@@ -127,7 +129,7 @@ class MainWindow(QWidget):
         self._pair_task: asyncio.Task | None = None
         self._remote_buttons: list[QWidget] = []
         self._drag_offset = None
-        self.remote_control = RemoteControl(keys)
+        self.remote_control = RemoteControl(data_dir / 'keys')
         self.remote_control.set_callbacks(
             on_availability=self.availability_changed.emit,
             on_invalid_auth=self.invalid_auth.emit,
@@ -363,6 +365,14 @@ class MainWindow(QWidget):
     def _tray_available(self) -> bool:
         return self.tray_icon.isVisible() and QSystemTrayIcon.isSystemTrayAvailable()
 
+    def show_on_startup(self) -> None:
+        try:
+            if self._tray_available() and read_start_in_tray(self._settings_path):
+                return
+        except OSError:
+            _LOGGER.exception('Cannot read start in tray setting')
+        self.show()
+
     @override
     def keyPressEvent(self, event):
         if event.key() != Qt.Key_Escape or event.modifiers() != Qt.NoModifier:
@@ -491,7 +501,7 @@ class MainWindow(QWidget):
         if self._is_shutting_down:
             return
         if self._settings_dialog is None:
-            self._settings_dialog = SettingsDialog()
+            self._settings_dialog = SettingsDialog(self._settings_path)
         self._settings_dialog.present()
 
     def _exit_app(self) -> None:
@@ -671,7 +681,8 @@ class MainWindow(QWidget):
 
 def run_remote(app: QApplication, data_dir: Path) -> int:
     configure_logging(data_dir)
-    keys = data_dir / 'keys'
+    # A pairing dialog can be the last visible window while the remote is in the tray.
+    app.setQuitOnLastWindowClosed(False)
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
 
@@ -681,14 +692,14 @@ def run_remote(app: QApplication, data_dir: Path) -> int:
 
     app.setWindowIcon(QIcon(str(ICON_PATH)))
 
-    window = MainWindow(keys)
+    window = MainWindow(data_dir)
     try:
-        prepare_keys(keys)
+        prepare_keys(window.remote_control.keys)
     except OSError:
         _LOGGER.exception('Cannot initialize certificates')
         window._set_connection_state(ConnectionState.ERROR, 'Check certificate files')
         window.search_button.setEnabled(False)
-    window.show()
+    window.show_on_startup()
 
     with loop:
         return loop.run_forever()

@@ -24,9 +24,17 @@ The remote currently supports all basic functions, including volume control, cha
 
 Download the executable file for your platform from the [release page](https://github.com/BushlanovDev/android-tv-remote-control-desktop/releases) and enjoy =)
 
-## Start at login
+## Startup settings
 
-Open the tray icon's context menu and choose **Tray → Settings → Start at login**.  
+Open the tray icon's context menu and choose **Settings**. The two switches work independently.
+
+- **Start at login** launches the app when you sign in.
+- **Start in tray** keeps the remote hidden on the next launch, whether you start it manually or at login. Click the tray icon or choose **Open** to show the remote. To restart the app, choose **Exit** first.
+
+By default the remote opens in a window. If the tray or icon is unavailable, the window opens even when **Start in tray** is on. Your preference is saved for future launches.
+
+### Managing start at login
+
 Keep the app in a permanent location, including the virtual environment if you run from source. The switch shows whether this copy is registered for your account. If it is on but the remote stays closed at login, check your system's startup permissions and login item settings.
 
 
@@ -67,7 +75,7 @@ pyinstaller --noconfirm --onedir --windowed --icon "./resources/icon32.ico" --ad
 
 ## Application data
 
-The app stores `keys/cert.pem`, `keys/key.pem` and `app.log` under `AndroidTVRemoteControl` in the local application data directory (`%LOCALAPPDATA%` on Windows, `~/.local/share` by default on Linux, `~/Library/Application Support` on macOS). Keep both files together and private.
+The app stores `keys/cert.pem`, `keys/key.pem`, `app.log` and the **Start in tray** preference (`settings.ini`) under `AndroidTVRemoteControl` in the local application data directory (`%LOCALAPPDATA%` on Windows, `~/.local/share` by default on Linux, `~/Library/Application Support` on macOS). Keep both PEM files together and private.
 
 ## Tests
 

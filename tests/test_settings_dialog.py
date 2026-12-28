@@ -2,13 +2,15 @@ import pytest
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication
 
+import settings_dialog
 from autostart import AutostartError, EntryConflict
+from preferences import read_start_in_tray, write_start_in_tray
 from settings_dialog import SettingsDialog
 
 
 @pytest.fixture
-def dialog(qtbot, startup):
-    dialog = SettingsDialog()
+def dialog(qtbot, startup, tmp_path):
+    dialog = SettingsDialog(tmp_path / 'settings.ini')
     qtbot.addWidget(dialog)
     return dialog
 
@@ -18,7 +20,10 @@ def test_present_refreshes(dialog, startup):
     assert not dialog.isModal()
     assert not dialog.testAttribute(Qt.WA_QuitOnClose)
     assert dialog.toggle.accessibleName() == 'Start at login'
-    assert dialog.hint.text() == 'Show the remote when I sign in.'
+    assert dialog.hint.text() == 'Launch the app when I sign in.'
+    assert dialog.tray_toggle.accessibleName() == 'Start in tray'
+    assert dialog.tray_toggle.hint.text() == 'Hide the remote on startup.'
+    assert not dialog.tray_toggle.isChecked()
     assert not dialog.toggle.isChecked()
     dialog.move(-10000, -10000)
     startup.read.return_value = True
@@ -78,7 +83,7 @@ def test_conflict_recovers(dialog, startup):
     dialog.present()
     assert dialog.toggle.isEnabled()
     assert not dialog.toggle.isChecked()
-    assert dialog.hint.text() == 'Show the remote when I sign in.'
+    assert dialog.hint.text() == 'Launch the app when I sign in.'
     startup.write.assert_not_called()
 
 
@@ -97,6 +102,8 @@ def test_dialog_keyboard(dialog, qtbot):
     dialog.toggle.setFocus()
     qtbot.waitUntil(dialog.toggle.hasFocus)
     qtbot.keyClick(dialog.toggle, Qt.Key_Tab)
+    assert dialog.tray_toggle.hasFocus()
+    qtbot.keyClick(dialog.tray_toggle, Qt.Key_Tab)
     assert dialog.close_button.hasFocus()
     qtbot.keyClick(dialog.close_button, Qt.Key_Escape)
     assert not dialog.isVisible()
@@ -108,3 +115,62 @@ def test_close_button(dialog, startup):
     dialog.close_button.click()
     assert not dialog.isVisible()
     startup.write.assert_not_called()
+
+
+@pytest.mark.parametrize('action', ['space', 'caption'])
+def test_tray_apply(dialog, startup, tmp_path, qtbot, action):
+    path = tmp_path / 'settings.ini'
+    dialog.present()
+    assert not path.exists()
+    toggle = dialog.tray_toggle
+    if action == 'space':
+        qtbot.keyClick(toggle, Qt.Key_Space)
+    else:
+        qtbot.mouseClick(toggle, Qt.LeftButton, pos=toggle.hint.geometry().center())
+    assert read_start_in_tray(path)
+    dialog.close()
+    dialog.present()
+    assert toggle.isChecked()
+    write_start_in_tray(path, False)
+    dialog.present()
+    assert not toggle.isChecked()
+    startup.write.assert_not_called()
+
+
+def test_tray_independent(dialog, startup):
+    startup.read.side_effect = AutostartError()
+    dialog.present()
+    assert not dialog.toggle.isEnabled()
+    assert dialog.tray_toggle.isEnabled()
+    dialog.tray_toggle.click()
+    assert dialog.tray_toggle.isChecked()
+    startup.write.assert_not_called()
+
+
+def test_tray_read_error(dialog, tmp_path):
+    path = tmp_path / 'settings.ini'
+    path.write_text('[General]\nmalformed\nstart_in_tray=true\n', encoding='utf-8')
+    dialog.present()
+    assert dialog.toggle.isEnabled()
+    assert not dialog.tray_toggle.isEnabled()
+    assert not dialog.tray_toggle.isChecked()
+    assert 'Could not' in dialog.tray_toggle.hint.text()
+    dialog.present()
+    assert not dialog.tray_toggle.isEnabled()
+    path.write_text('[General]\nstart_in_tray=true\n', encoding='utf-8')
+    dialog.present()
+    assert dialog.tray_toggle.isEnabled()
+    assert dialog.tray_toggle.isChecked()
+
+
+def test_tray_write_error(dialog, monkeypatch):
+    def fail(path, enabled):
+        raise OSError
+
+    dialog.present()
+    monkeypatch.setattr(settings_dialog, 'write_start_in_tray', fail)
+    dialog.tray_toggle.click()
+    assert not dialog.tray_toggle.isChecked()
+    assert dialog.tray_toggle.isEnabled()
+    assert 'Could not' in dialog.tray_toggle.hint.text()
+    assert dialog.toggle.isEnabled()

@@ -1,11 +1,123 @@
-from unittest.mock import Mock
+import asyncio
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from PyQt5.QtCore import QEvent, QRect, QSize, Qt
 from PyQt5.QtWidgets import QApplication, QSystemTrayIcon
 
+import main
 from main import MainWindow
+from preferences import read_start_in_tray, write_start_in_tray
+from remote_control import PairingCancelledError
 from ui_widgets import NeuCircleButton
+
+
+@pytest.fixture
+def remote_app(qapp, monkeypatch):
+    monkeypatch.setattr(main, 'configure_logging', Mock())
+    monkeypatch.setattr(main.asyncio, 'set_event_loop', Mock())
+    monkeypatch.setattr(qapp, 'setFont', Mock())
+    monkeypatch.setattr(qapp, 'setWindowIcon', Mock())
+    previous = qapp.quitOnLastWindowClosed()
+    qapp.setQuitOnLastWindowClosed(True)
+    yield qapp
+    qapp.setQuitOnLastWindowClosed(previous)
+
+
+@pytest.mark.parametrize('accept', [True, False])
+def test_hidden_pairing_keeps_running(remote_app, tmp_path, monkeypatch, qtbot, accept):
+    write_start_in_tray(tmp_path / 'settings.ini', True)
+    monkeypatch.setattr(QSystemTrayIcon, 'isSystemTrayAvailable', lambda: True)
+    monkeypatch.setattr(QSystemTrayIcon, 'show', lambda self: None)
+    monkeypatch.setattr(QSystemTrayIcon, 'isVisible', lambda self: True)
+    original = MainWindow.show_on_startup
+    resumed = []
+
+    async def pair(window):
+        def finish():
+            if accept:
+                window._dialog.setTextValue('abc123')
+                window._dialog.accept()
+            else:
+                window._dialog.reject()
+
+        asyncio.get_running_loop().call_soon(finish)
+        try:
+            code = await window._request_pairing_code()
+        except PairingCancelledError:
+            code = None
+        await asyncio.sleep(0.01)
+        resumed.append(code)
+        window._exit_app()
+
+    def start(window):
+        original(window)
+        assert not window.isVisible()
+        qtbot.addWidget(window, before_close_func=lambda w: setattr(w, '_is_shutting_down', True))
+        loop.create_task(pair(window))
+        loop.call_later(2, remote_app.quit)
+
+    loop = main.QEventLoop(remote_app)
+    monkeypatch.setattr(main, 'QEventLoop', lambda app: loop)
+    monkeypatch.setattr(MainWindow, 'show_on_startup', start)
+    main.run_remote(remote_app, tmp_path)
+    assert resumed == ['abc123' if accept else None]
+
+
+@pytest.fixture
+def launch_remote(qtbot, remote_app, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, 'QEventLoop', MagicMock())
+    windows = []
+
+    def create_window(data_dir):
+        remote = MainWindow(data_dir)
+        qtbot.addWidget(remote, before_close_func=lambda w: setattr(w, '_is_shutting_down', True))
+        windows.append(remote)
+        return remote
+
+    def launch(tray):
+        if tray == 'bad_icon':
+            monkeypatch.setattr(main, 'ICON_PATH', tmp_path / 'missing.ico')
+        monkeypatch.setattr(QSystemTrayIcon, 'isSystemTrayAvailable', lambda: tray != 'missing')
+        monkeypatch.setattr(QSystemTrayIcon, 'show', lambda self: None)
+        monkeypatch.setattr(QSystemTrayIcon, 'isVisible', lambda self: not self.icon().isNull())
+        shows = Mock(return_value=None)
+        monkeypatch.setattr(MainWindow, 'showEvent', shows)
+        monkeypatch.setattr(main, 'MainWindow', create_window)
+        main.run_remote(remote_app, tmp_path)
+        return windows[0], shows.call_count
+
+    return launch
+
+
+@pytest.mark.parametrize(
+    ('setting', 'tray', 'visible'),
+    [
+        (None, 'ready', True),
+        (False, 'ready', True),
+        (True, 'ready', False),
+        (True, 'missing', True),
+        (True, 'bad_icon', True),
+        ('error', 'ready', True),
+    ],
+)
+def test_initial_visibility(launch_remote, tmp_path, setting, tray, visible):
+    path = tmp_path / 'settings.ini'
+    if setting == 'error':
+        path.write_text('[General]\nmalformed\nstart_in_tray=true\n', encoding='utf-8')
+    elif setting is not None:
+        write_start_in_tray(path, setting)
+    window, shows = launch_remote(tray)
+    assert window.isVisible() is visible
+    assert shows == int(visible)
+    assert window.remote_control.keys == tmp_path / 'keys'
+    if not visible:
+        action = window.tray_icon.contextMenu().actions()[0]
+        assert action.text() == 'Open'
+        action.trigger()
+        assert window.isVisible()
+    if setting is True:
+        assert read_start_in_tray(path)
 
 
 @pytest.fixture
@@ -73,7 +185,7 @@ def test_tray_menu(tray_window):
     assert not tray_window.isMinimized()
 
 
-def test_settings_while_hidden(qtbot, tray_window, startup):
+def test_settings_while_hidden(qtbot, tray_window, startup, tmp_path):
     settings = tray_window.tray_icon.contextMenu().actions()[1]
     assert tray_window._settings_dialog is None
     tray_window.hide()
@@ -81,6 +193,8 @@ def test_settings_while_hidden(qtbot, tray_window, startup):
     dialog = tray_window._settings_dialog
     qtbot.addWidget(dialog)
     assert dialog.isVisible()
+    dialog.tray_toggle.click()
+    assert read_start_in_tray(tmp_path / 'settings.ini')
     assert not tray_window.isVisible()
     dialog.close_button.click()
     assert not dialog.isVisible()

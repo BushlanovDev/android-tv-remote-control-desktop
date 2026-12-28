@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 from typing import override
 
 from PyQt5.QtCore import QPoint, QRectF, Qt
@@ -6,6 +7,7 @@ from PyQt5.QtGui import QColor, QCursor, QPainter
 from PyQt5.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QVBoxLayout
 
 import autostart
+from preferences import read_start_in_tray, write_start_in_tray
 from remote_geometry import window_rect
 from ui_widgets import (
     ACCENT_COLOR,
@@ -25,7 +27,8 @@ from ui_widgets import (
 )
 
 logger = logging.getLogger(__name__)
-_HINT = 'Show the remote when I sign in.'
+_HINT = 'Launch the app when I sign in.'
+_TRAY_HINT = 'Hide the remote on startup.'
 _CONFLICT = 'Another startup entry exists. Check your login items.'
 _READ_ERROR = 'Could not read startup settings. Reopen Settings to retry.'
 _WRITE_ERROR = 'Could not update startup settings. Try again.'
@@ -40,13 +43,13 @@ def _label(text: str, size: int, color: str = TEXT_COLOR) -> QLabel:
     return label
 
 
-class LoginToggle(RemoteButton):
-    def __init__(self) -> None:
+class SettingsToggle(RemoteButton):
+    def __init__(self, title: str, hint: str) -> None:
         super().__init__()
         self.setCheckable(True)
         self.setFocusPolicy(Qt.StrongFocus)
-        self.setAccessibleName('Start at login')
-        self.hint = _label(_HINT, s(13), TEXT_DIM_COLOR)
+        self.setAccessibleName(title)
+        self.hint = _label(hint, s(13), TEXT_DIM_COLOR)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 68, 14)
         layout.setSpacing(4)
@@ -74,8 +77,9 @@ class LoginToggle(RemoteButton):
 
 
 class SettingsDialog(QDialog):
-    def __init__(self) -> None:
+    def __init__(self, settings_path: Path) -> None:
         super().__init__(None, Qt.FramelessWindowHint)
+        self._settings_path = settings_path
         self.setWindowTitle('Settings')
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_QuitOnClose, False)
@@ -86,9 +90,11 @@ class SettingsDialog(QDialog):
         self.close_button.set_action_name('Close settings')
         self.close_button.setFocusPolicy(Qt.StrongFocus)
         self.close_button.clicked.connect(self.reject)
-        self.toggle = LoginToggle()
+        self.toggle = SettingsToggle('Start at login', _HINT)
         self.toggle.clicked.connect(self._apply)
         self.hint = self.toggle.hint
+        self.tray_toggle = SettingsToggle('Start in tray', _TRAY_HINT)
+        self.tray_toggle.clicked.connect(self._apply_tray)
 
         header = QHBoxLayout()
         header.setContentsMargins(8, 0, 0, 0)
@@ -99,10 +105,13 @@ class SettingsDialog(QDialog):
         layout.setSpacing(12)
         layout.addLayout(header)
         layout.addWidget(self.toggle)
-        self.setTabOrder(self.toggle, self.close_button)
+        layout.addWidget(self.tray_toggle)
+        self.setTabOrder(self.toggle, self.tray_toggle)
+        self.setTabOrder(self.tray_toggle, self.close_button)
 
     def present(self) -> None:
         self._refresh()
+        self._refresh_tray()
         screen = QApplication.screenAt(self.geometry().center()) if self.testAttribute(Qt.WA_WState_Created) else None
         if screen:
             origin = self.pos()
@@ -114,18 +123,39 @@ class SettingsDialog(QDialog):
         self.raise_()
         self.activateWindow()
 
-    def _show_status(self, message: str, *, enabled: bool) -> None:
-        self.toggle.setEnabled(enabled)
-        self.toggle.setAccessibleDescription(message)
-        self.hint.setText(message)
+    def _show_status(self, toggle: SettingsToggle, message: str, *, enabled: bool = True) -> None:
+        toggle.setEnabled(enabled)
+        toggle.setAccessibleDescription(message)
+        toggle.hint.setText(message)
         width = self.width() - self.layout().contentsMargins().left() - self.layout().contentsMargins().right()
-        self.toggle.setFixedHeight(max(72, self.toggle.layout().totalHeightForWidth(width)))
+        toggle.setFixedHeight(max(72, toggle.layout().totalHeightForWidth(width)))
         self.setFixedHeight(self.layout().sizeHint().height())
         if self.isVisible():
             area = self.screen().availableGeometry()
             self.setGeometry(window_rect(area, self.pos(), self.size()))
         self.layout().activate()
-        self.toggle.layout().activate()
+        toggle.layout().activate()
+
+    def _refresh_tray(self) -> None:
+        try:
+            checked = read_start_in_tray(self._settings_path)
+        except OSError:
+            logger.exception('Could not read start in tray setting')
+            self.tray_toggle.setChecked(False)
+            self._show_status(self.tray_toggle, 'Could not read tray setting. Reopen Settings to retry.', enabled=False)
+            return
+        self.tray_toggle.setChecked(checked)
+        self._show_status(self.tray_toggle, _TRAY_HINT)
+
+    def _apply_tray(self, enabled: bool) -> None:
+        try:
+            write_start_in_tray(self._settings_path, enabled)
+        except OSError:
+            logger.exception('Could not update start in tray setting')
+            self.tray_toggle.setChecked(not enabled)
+            self._show_status(self.tray_toggle, 'Could not update tray setting. Try again.')
+            return
+        self._show_status(self.tray_toggle, _TRAY_HINT)
 
     def _refresh(self) -> bool | None:
         try:
@@ -133,10 +163,11 @@ class SettingsDialog(QDialog):
         except autostart.AutostartError as exc:
             logger.exception('Could not read startup settings')
             self.toggle.setChecked(False)
-            self._show_status(_CONFLICT if isinstance(exc, autostart.EntryConflict) else _READ_ERROR, enabled=False)
+            message = _CONFLICT if isinstance(exc, autostart.EntryConflict) else _READ_ERROR
+            self._show_status(self.toggle, message, enabled=False)
             return None
         self.toggle.setChecked(checked)
-        self._show_status(_HINT, enabled=True)
+        self._show_status(self.toggle, _HINT)
         return checked
 
     def _apply(self, enabled: bool) -> None:
@@ -150,7 +181,7 @@ class SettingsDialog(QDialog):
         if actual is not None and (failed or actual != enabled):
             if not failed:
                 logger.warning('Startup setting did not match requested value %s', enabled)
-            self._show_status(_WRITE_ERROR, enabled=True)
+            self._show_status(self.toggle, _WRITE_ERROR)
 
     @override
     def paintEvent(self, event) -> None:
