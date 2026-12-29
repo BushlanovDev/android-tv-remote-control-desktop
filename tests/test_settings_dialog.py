@@ -1,3 +1,5 @@
+from unittest.mock import Mock
+
 import pytest
 from PyQt5.QtCore import QRect, Qt
 from PyQt5.QtWidgets import QApplication
@@ -123,10 +125,10 @@ def test_close_button(dialog, startup):
     startup.write.assert_not_called()
 
 
-def test_close_minimized_and_reopen(dialog):
+def test_close_minimized_and_reopen(dialog, monkeypatch):
+    watch_screen = Mock(wraps=dialog._watch_screen)
+    monkeypatch.setattr(dialog, '_watch_screen', watch_screen)
     dialog.present()
-    handle = dialog.windowHandle()
-    subscriptions = handle.receivers(handle.screenChanged)
     dialog.showMinimized()
     dialog.close()
     assert not dialog.isVisible()
@@ -134,10 +136,14 @@ def test_close_minimized_and_reopen(dialog):
     dialog.present()
     assert not dialog.isMinimized()
     handle = dialog.windowHandle()
-    assert handle.receivers(handle.screenChanged) == subscriptions
+    screen = handle.screen()
     area = QRect(0, 0, 1280, 360)
-    handle.screen().availableGeometryChanged.emit(area)
+    screen.availableGeometryChanged.emit(area)
     assert area.contains(dialog.geometry())
+
+    watch_screen.reset_mock()
+    handle.screenChanged.emit(screen)
+    watch_screen.assert_called_once_with(screen)
 
 
 @pytest.mark.parametrize('action', ['space', 'caption'])
