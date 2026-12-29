@@ -28,7 +28,8 @@ def test_present_refreshes(dialog, startup):
     dialog.move(-10000, -10000)
     startup.read.return_value = True
     dialog.present()
-    assert QApplication.screenAt(dialog.geometry().center())
+    area = dialog.screen().availableGeometry()
+    assert dialog.geometry().intersected(area).size() == dialog.size().boundedTo(area.size())
     assert dialog.toggle.isChecked()
     startup.write.assert_not_called()
 
@@ -100,6 +101,7 @@ def test_conflict_after_write(dialog, startup):
 def test_dialog_keyboard(dialog, qtbot):
     dialog.present()
     dialog.toggle.setFocus()
+    QApplication.processEvents()
     qtbot.waitUntil(dialog.toggle.hasFocus)
     qtbot.keyClick(dialog.toggle, Qt.Key_Tab)
     assert dialog.tray_toggle.hasFocus()
@@ -119,6 +121,23 @@ def test_close_button(dialog, startup):
     dialog.close_button.click()
     assert not dialog.isVisible()
     startup.write.assert_not_called()
+
+
+def test_close_minimized_and_reopen(dialog):
+    dialog.present()
+    handle = dialog.windowHandle()
+    subscriptions = handle.receivers(handle.screenChanged)
+    dialog.showMinimized()
+    dialog.close()
+    assert not dialog.isVisible()
+
+    dialog.present()
+    assert not dialog.isMinimized()
+    handle = dialog.windowHandle()
+    assert handle.receivers(handle.screenChanged) == subscriptions
+    area = QRect(0, 0, 1280, 360)
+    handle.screen().availableGeometryChanged.emit(area)
+    assert area.contains(dialog.geometry())
 
 
 @pytest.mark.parametrize('action', ['space', 'caption'])

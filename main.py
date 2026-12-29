@@ -31,6 +31,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
+    QMessageBox,
     QSizePolicy,
     QSystemTrayIcon,
     QVBoxLayout,
@@ -63,6 +64,7 @@ from ui_widgets import (
 _LOGGER = logging.getLogger(__name__)
 
 RETRY_MS = 20_000
+LOCK_RECOVERY_SECONDS = 30
 WINDOW_MARGIN = s(24)  # transparent frame around the card, room for the painted shadow
 CARD_RADIUS = s(30)
 DRAG_ZONE_HEIGHT = s(140)  # window area (from the top) that can be used to drag the frameless window
@@ -73,13 +75,22 @@ ICON_PATH = Path(__file__).resolve().parent / 'resources' / 'icon32.ico'
 
 def acquire_instance_lock(data_dir: Path) -> QLockFile | None:
     data_dir.mkdir(parents=True, exist_ok=True)
-    lock = QLockFile(str(data_dir / 'control-tv.lock'))
-    lock.setStaleLockTime(0)  # A running remote can hold the lock indefinitely.
-    if lock.tryLock(100):
-        return lock
-    if lock.error() == QLockFile.LockFailedError:
-        return None
-    raise OSError(f'Cannot lock {data_dir / "control-tv.lock"} (Qt error {lock.error()})')
+    path = data_dir / 'control-tv.lock'
+    lock = QLockFile(str(path))
+    # A running remote can hold the lock indefinitely. Only let Qt expire a lock
+    # without readable owner information, allowing time for a concurrent startup.
+    for stale_ms in (0, LOCK_RECOVERY_SECONDS * 1000):
+        lock.setStaleLockTime(stale_ms)
+        if lock.tryLock(100):
+            lock.setStaleLockTime(0)
+            return lock
+        if lock.error() != QLockFile.LockFailedError:
+            raise OSError(f'Cannot lock {path} (Qt error {lock.error()})')
+        has_owner, pid, _, _ = lock.getLockInfo()
+        if has_owner:
+            _LOGGER.info('Another instance holds %s (PID %s)', path, pid)
+            return None
+    raise OSError(f'Cannot verify the owner of {path}.\nTry again in {LOCK_RECOVERY_SECONDS} seconds.')
 
 
 def prepare_keys(keys: Path) -> None:
@@ -818,7 +829,6 @@ class MainWindow(QWidget):
 
 
 def run_remote(app: QApplication, data_dir: Path) -> int:
-    configure_logging(data_dir)
     # A pairing dialog can be the last visible window while the remote is in the tray.
     app.setQuitOnLastWindowClosed(False)
     loop = QEventLoop(app)
@@ -856,11 +866,14 @@ if __name__ == '__main__':
     app = QApplication(sys.argv)
     app.setApplicationName('AndroidTVRemoteControl')
     data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
+    configure_logging(data_dir)
     try:
         instance_lock = acquire_instance_lock(data_dir)
-    except OSError:
-        configure_logging(data_dir)
+    except OSError as exc:
         _LOGGER.exception('Cannot initialize instance lock')
+        # Headless Qt plugins have no desktop on which to dismiss a modal error.
+        if app.platformName() not in ('minimal', 'offscreen'):
+            QMessageBox.critical(None, 'TV Remote Control', f'Could not start the remote.\n\n{exc}')
         sys.exit(1)
     if instance_lock is None:
         sys.exit(0)

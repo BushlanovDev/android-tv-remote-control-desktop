@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import override
 
 from PyQt5 import sip
-from PyQt5.QtCore import QPoint, QRect, QRectF, Qt, pyqtSignal
+from PyQt5.QtCore import QMetaObject, QPoint, QRect, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QCursor, QPainter, QScreen
 from PyQt5.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
@@ -98,6 +98,7 @@ class SettingsDialog(QDialog):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_QuitOnClose, False)
         self._drag_offset: QPoint | None = None
+        self._screen_connection: QMetaObject.Connection | None = None
         self._watched_screen: QScreen | None = None
         self.setFixedWidth(305 + 2 * SHADOW_PAD)
 
@@ -156,12 +157,15 @@ class SettingsDialog(QDialog):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         handle = self.windowHandle()
-        handle.screenChanged.connect(self._watch_screen)
+        if self._screen_connection is None:
+            self._screen_connection = handle.screenChanged.connect(self._watch_screen)
         self._watch_screen(handle.screen())
 
     @override
     def hideEvent(self, event) -> None:
-        self.windowHandle().screenChanged.disconnect(self._watch_screen)
+        if self._screen_connection is not None:
+            self.disconnect(self._screen_connection)
+            self._screen_connection = None
         self._watch_screen(None)
         super().hideEvent(event)
 
