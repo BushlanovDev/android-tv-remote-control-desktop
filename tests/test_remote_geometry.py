@@ -3,7 +3,7 @@ from PyQt5.QtCore import QPoint, QRect, QSize
 from PyQt5.QtWidgets import QApplication
 
 from full_remote import FullRemote, FullViewport
-from remote_geometry import full_size, row_height, window_rect
+from remote_geometry import remote_size, row_height, window_rect
 
 
 @pytest.mark.parametrize(
@@ -20,7 +20,7 @@ from remote_geometry import full_size, row_height, window_rect
 )
 def test_viewport(qtbot, available, height, row):
     area = QRect(-1280, -40, 1280, available)
-    assert full_size(area) == QSize(340, height)
+    assert remote_size(area) == QSize(349, height)
     assert row_height(height) == row
     panel = FullRemote()
     view = FullViewport(panel)
@@ -42,6 +42,6 @@ def test_viewport(qtbot, available, height, row):
 
 def test_clamp():
     area = QRect(-1280, -40, 1280, 640)
-    assert window_rect(area, QPoint(-80, 90), QSize(340, 640)) == QRect(-340, -40, 340, 640)
-    assert window_rect(area, QPoint(-1500, 0), QSize(349, 720)).topLeft() == area.topLeft()
-    assert window_rect(area, QPoint(-700, 10), QSize(340, 500)).topLeft() == QPoint(-700, 10)
+    assert window_rect(area, QPoint(-80, 90), QSize(349, 640)) == QRect(-349, -40, 349, 640)
+    assert window_rect(area, QPoint(-1500, 0), QSize(349, 730)).topLeft() == area.topLeft()
+    assert window_rect(area, QPoint(-700, 10), QSize(349, 500)).topLeft() == QPoint(-700, 10)

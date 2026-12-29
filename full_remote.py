@@ -8,7 +8,7 @@ from PyQt5.QtWidgets import QFrame, QScrollArea, QWidget
 
 from icons import draw_icon
 from remote_control import RemoteControl
-from remote_geometry import row_height
+from remote_geometry import MIN_UNSCROLLED_HEIGHT, row_height
 from ui_widgets import FONT_FAMILIES, RemoteButton
 
 
@@ -110,7 +110,6 @@ _PRESSED_BRIGHTNESS = 0.77
 KEY_SHADOW_MARGINS = QMargins(3, 1, 3, 6)  # 3 px spread, 2 px lower shadow, 1 px press.
 _ROW_GAP = 5
 _COLUMN_GAP = 8
-_MIN_UNSCROLLED_HEIGHT = 538
 
 
 def _gradient(rect: QRectF, degrees: int) -> QLinearGradient:
@@ -304,10 +303,9 @@ class FullRemote(QWidget):
                 x += cell_width + _COLUMN_GAP
 
 
-class FullViewport(QScrollArea):
-    def __init__(self, panel: FullRemote):
+class RemoteViewport(QScrollArea):
+    def __init__(self, panel: QWidget):
         super().__init__()
-        self.panel = panel
         self.setFocusPolicy(Qt.ClickFocus)  # Keep Tab on the buttons, including at the grid boundary.
         self.setFrameShape(QFrame.NoFrame)
         self.setAlignment(Qt.AlignTop | Qt.AlignLeft)
@@ -324,9 +322,9 @@ class FullViewport(QScrollArea):
         self.viewport().setAutoFillBackground(False)
         panel.setAutoFillBackground(False)
 
-    def _focus_button(self) -> FullButton | None:
+    def _focus_button(self) -> RemoteButton | None:
         button = self.window().focusWidget()
-        if isinstance(button, FullButton) and self.isAncestorOf(button):
+        if isinstance(button, RemoteButton) and self.isAncestorOf(button):
             return button
         return None
 
@@ -341,10 +339,19 @@ class FullViewport(QScrollArea):
     def scrollContentsBy(self, dx: int, dy: int) -> None:
         super().scrollContentsBy(dx, dy)
         button = self._focus_button()
-        if button is not None and button.visibleRegion().isEmpty():
+        if button is not None and not button.visibleRegion().intersects(button.focus_rect()):
             self.setFocus()
 
     def fit_height(self, window_height: int) -> None:
-        self.panel.set_row_height(row_height(window_height))
-        scroll = window_height < _MIN_UNSCROLLED_HEIGHT
+        scroll = window_height < MIN_UNSCROLLED_HEIGHT
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn if scroll else Qt.ScrollBarAlwaysOff)
+
+
+class FullViewport(RemoteViewport):
+    def __init__(self, panel: FullRemote):
+        super().__init__(panel)
+        self.panel = panel
+
+    def fit_height(self, window_height: int) -> None:
+        self.panel.set_row_height(row_height(window_height))
+        super().fit_height(window_height)

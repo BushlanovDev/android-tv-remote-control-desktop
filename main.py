@@ -16,7 +16,6 @@ from PyQt5.QtCore import (
     QRect,
     QRectF,
     QRegularExpression,
-    QSize,
     QStandardPaths,
     Qt,
     QTimer,
@@ -39,10 +38,10 @@ from PyQt5.QtWidgets import (
 )
 from qasync import QEventLoop
 
-from full_remote import KEY_SHADOW_MARGINS, FullRemote, FullViewport
-from preferences import read_auto_connect, read_last_ip, read_start_in_tray, write_last_ip
+from full_remote import KEY_SHADOW_MARGINS, FullRemote, FullViewport, RemoteViewport
+from preferences import read_auto_connect, read_full_remote_on_startup, read_last_ip, read_start_in_tray, write_last_ip
 from remote_control import CertificateError, DiscoveryError, PairingCancelledError, RemoteControl
-from remote_geometry import full_size, window_rect
+from remote_geometry import MAX_HEIGHT, MIN_UNSCROLLED_HEIGHT, WINDOW_WIDTH, remote_size, window_rect
 from settings_dialog import SettingsDialog
 from ui_widgets import (
     CARD_BOTTOM,
@@ -66,8 +65,6 @@ _LOGGER = logging.getLogger(__name__)
 RETRY_MS = 20_000
 WINDOW_MARGIN = s(24)  # transparent frame around the card, room for the painted shadow
 CARD_RADIUS = s(30)
-WINDOW_WIDTH = s(388)
-WINDOW_HEIGHT = s(800)
 DRAG_ZONE_HEIGHT = s(140)  # window area (from the top) that can be used to drag the frameless window
 
 
@@ -165,7 +162,9 @@ class MainWindow(QWidget):
         content = QVBoxLayout(self)
         self.header = self._build_header()
         content.addWidget(self.header)
-        self.compact = QWidget()
+        self.header.setFixedHeight(39)
+        self.compact_panel = QWidget()
+        self.compact = QWidget(self.compact_panel)
         compact_layout = QVBoxLayout(self.compact)
         compact_layout.setContentsMargins(0, 0, 0, 0)
         compact_layout.setSpacing(2)
@@ -178,7 +177,9 @@ class MainWindow(QWidget):
         dpad_row.addWidget(self.dpad, alignment=Qt.AlignHCenter)
         self._remote_buttons.append(self.dpad)
         compact_layout.addLayout(dpad_row)
-        content.addWidget(self.compact)
+        self.compact_view = RemoteViewport(self.compact_panel)
+        self.compact_view.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
+        content.addWidget(self.compact_view)
 
         self.full = FullRemote()
         self.full.setContentsMargins(KEY_SHADOW_MARGINS)
@@ -188,18 +189,16 @@ class MainWindow(QWidget):
         self.full_view = FullViewport(self.full)
         content.addWidget(self.full_view)
         self.full_view.hide()
-        self._apply_geometry()
 
-        self.digit_pad = DigitPad(292, parent=self)
-        self.digit_pad.move(
-            (self.width() - self.digit_pad.width()) // 2,
-            WINDOW_HEIGHT - WINDOW_MARGIN - s(26) - self.digit_pad.height() + SHADOW_PAD,
-        )
+        self.digit_pad = DigitPad(parent=self.compact_panel)
         self.digit_pad.digit.connect(self._send_key)
-        self.digit_pad.closed.connect(self.digit_pad.hide)
+        self.digit_pad.confirmed.connect(self._confirm_digit_pad)
+        self.digit_pad.closed.connect(self._close_digit_pad)
         self.digit_pad.installEventFilter(self)
         self.digit_pad.hide()
         self._remote_buttons.append(self.digit_pad)
+        self._layout_mode()
+        self._apply_geometry()
 
     def _build_header(self) -> QWidget:
         bar = QWidget()
@@ -234,13 +233,16 @@ class MainWindow(QWidget):
         return bar
 
     def _toggle_remote(self) -> None:
-        self.digit_pad.hide()
-        self._expanded = not self._expanded
-        self.compact.setVisible(not self._expanded)
+        self._set_remote_mode(not self._expanded)
+
+    def _set_remote_mode(self, expanded: bool) -> None:
+        self._close_digit_pad()
+        self._expanded = expanded
+        self.compact_view.setVisible(not self._expanded)
         self.full_view.setVisible(self._expanded)
         self.mode_button.set_icon_name('show-compact' if self._expanded else 'show-full')
         self.mode_button.set_action_name('Show compact remote' if self._expanded else 'Show full remote')
-        self._apply_geometry()
+        self._layout_mode()
 
     def _update_hide_action(self) -> None:
         self.hide_button.set_action_name('Hide to tray' if self._tray_available() else 'Minimize')
@@ -280,7 +282,7 @@ class MainWindow(QWidget):
             self._refresh_screen()
 
     def _refresh_screen(self) -> None:
-        if self._expanded and not self._is_shutting_down:
+        if not self._is_shutting_down:
             self._apply_geometry()
 
     def _available_area(self) -> QRect:
@@ -289,25 +291,52 @@ class MainWindow(QWidget):
         screen = screen or QApplication.primaryScreen()
         return screen.availableGeometry() if screen else self.geometry()
 
+    def _layout_mode(self) -> None:
+        # Keep the header at x=48..299 while allowing space for each panel's shadows.
+        if self._expanded:
+            pad = self.full.contentsMargins()
+            left, right = 48 - pad.left(), 49 - pad.right()
+            spacing, bottom = 14 - pad.top(), 46 - pad.bottom()
+        else:
+            left, right = 25, 25
+            spacing, bottom = 23, 23
+        self.layout().setContentsMargins(left, 44, right, bottom)
+        self.layout().setSpacing(spacing)
+        self.header.layout().setContentsMargins(48 - left, 0, 49 - right, 0)
+
+    def _fit_compact(self, height: int) -> None:
+        # Leave the extra 10 px below the original 720 px composition.
+        height = max(MIN_UNSCROLLED_HEIGHT, min(height, 720))
+        body_height = height - 106 - 45
+        # Two key rows, rockers and disk each have two shadow margins.
+        faces = 2 * s(47) + s(150) + s(164)
+        free = body_height - faces - s(8) - s(2) - 2 * self.compact.layout().spacing()
+        padding = max(8, min(SHADOW_PAD, free // 8))
+        deficit = max(0, 8 * padding - free)
+        rocker_cut = round(deficit * s(150) / (s(150) + s(164)))
+        for button in self._compact_keys:
+            button.set_padding(padding)
+        for rocker in self._rockers:
+            rocker.fit_height(s(150) - rocker_cut, padding)
+        self.dpad.fit_diameter(s(164) - deficit + rocker_cut, padding)
+        width = self.digit_pad.width()
+        self.compact_panel.setFixedSize(width, body_height + SHADOW_PAD)
+        self.compact.setGeometry((width - 263) // 2, 0, 263, body_height)
+        self.compact.layout().activate()
+        rows_bottom = self.compact.layout().itemAt(0).geometry().bottom() + 1
+        self.digit_pad.fit_height(self.compact_panel.height() - rows_bottom)
+        self.digit_pad.move(0, self.compact_panel.height() - self.digit_pad.height())
+
     def _apply_geometry(self) -> None:
         area = self._available_area()
-        if self._expanded:
-            size = full_size(area)
-            # Keep key coordinates fixed while allowing their shadows inside the viewport.
-            pad = self.full.contentsMargins()
-            self.layout().setContentsMargins(44 - pad.left(), 44, 44 - pad.right(), 46 - pad.bottom())
-            self.layout().setSpacing(14 - pad.top())
-            self.header.setFixedHeight(39)
-            self.header.layout().setContentsMargins(pad.left(), 0, pad.right(), 0)
-            self.full_view.fit_height(size.height())
-        else:
-            size = QSize(WINDOW_WIDTH, WINDOW_HEIGHT)
-            self.layout().setContentsMargins(43, 58, 43, 45)
-            self.layout().setSpacing(2)
-            self.header.setFixedHeight(46)
-            self.header.layout().setContentsMargins(10, 0, 6, 0)
+        size = remote_size(area)
+        self.full_view.fit_height(size.height())
+        self.compact_view.fit_height(size.height())
+        self._fit_compact(size.height())
         rect = window_rect(area, self.pos(), size)
         self.setFixedSize(rect.size())
+        if self.digit_pad.isVisible():
+            self.compact_view.ensureWidgetVisible(self.digit_pad, 0, 0)
         # Moving before the first show overrides Qt's initial window placement.
         if self.windowHandle() is not None and self.pos() != rect.topLeft():
             self.move(rect.topLeft())
@@ -349,6 +378,7 @@ class MainWindow(QWidget):
         second_row.addWidget(home, alignment=Qt.AlignHCenter)
         second_row.addWidget(pad_button, alignment=Qt.AlignHCenter)
         self._remote_buttons.extend((mute, home, pad_button))
+        self._compact_keys = (power, back, menu, mute, home, pad_button)
         rows.addLayout(second_row)
 
         return rows
@@ -365,6 +395,7 @@ class MainWindow(QWidget):
         pill_vol.top_button.clicked.connect(partial(self._send_key, RemoteControl.VOLUME_UP))
         pill_vol.bottom_button.clicked.connect(partial(self._send_key, RemoteControl.VOLUME_DOWN))
         self._remote_buttons.append(pill_vol)
+        self._rockers = (pill_ch, pill_vol)
         self._rocker_buttons = (pill_ch.top_button, pill_ch.bottom_button, pill_vol.top_button, pill_vol.bottom_button)
 
         middle.addStretch(1)
@@ -376,15 +407,31 @@ class MainWindow(QWidget):
 
     def _toggle_digit_pad(self) -> None:
         if self.digit_pad.isVisible():
-            self.digit_pad.hide()
+            self._close_digit_pad()
         else:
             self.digit_pad.show()
             self.digit_pad.raise_()
+            self.compact_view.ensureWidgetVisible(self.digit_pad, 0, 0)
+
+    def _close_digit_pad(self) -> None:
+        if not self.digit_pad.isHidden():
+            self.digit_pad.hide()
+            self.compact_view.verticalScrollBar().setValue(0)
+
+    def _confirm_digit_pad(self) -> None:
+        self._send_key(RemoteControl.DPAD_CENTER)
+        self._close_digit_pad()
 
     def _tray_available(self) -> bool:
         return self.tray_icon.isVisible() and QSystemTrayIcon.isSystemTrayAvailable()
 
     def show_on_startup(self) -> None:
+        try:
+            if read_full_remote_on_startup(self._settings_path):
+                self._set_remote_mode(True)
+        except OSError:
+            _LOGGER.exception('Cannot read full remote on startup setting')
+
         try:
             if self._tray_available() and read_start_in_tray(self._settings_path):
                 return
@@ -400,7 +447,7 @@ class MainWindow(QWidget):
         if event.isAutoRepeat():
             return
         if self.digit_pad.isVisible():
-            self.digit_pad.hide()
+            self._close_digit_pad()
         else:
             self._hide_or_minimize()
 
@@ -461,7 +508,7 @@ class MainWindow(QWidget):
         self.setWindowTitle('TV Remote Control')
         self.setWindowFlags(Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setFixedSize(WINDOW_WIDTH, WINDOW_HEIGHT)
+        self.setFixedSize(WINDOW_WIDTH, MAX_HEIGHT)
         self.setStyleSheet("""
             QLabel {
                 color: #DCDCE2;

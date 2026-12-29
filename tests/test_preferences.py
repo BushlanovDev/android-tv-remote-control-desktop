@@ -6,12 +6,38 @@ import pytest
 
 from preferences import (
     read_auto_connect,
+    read_full_remote_on_startup,
     read_last_ip,
     read_start_in_tray,
     write_auto_connect,
+    write_full_remote_on_startup,
     write_last_ip,
     write_start_in_tray,
 )
+
+
+def test_full_remote_preference(tmp_path):
+    path = tmp_path / 'settings.ini'
+    assert not read_full_remote_on_startup(path)
+    assert not path.exists()
+    write_auto_connect(path, True)
+    write_start_in_tray(path, True)
+    assert not read_full_remote_on_startup(path)
+    write_full_remote_on_startup(path, True)
+    write_last_ip(path, '192.0.2.1')
+    assert read_full_remote_on_startup(path)
+    write_full_remote_on_startup(path, False)
+    assert not read_full_remote_on_startup(path)
+    assert read_start_in_tray(path)
+    assert read_auto_connect(path)
+    assert read_last_ip(path) == '192.0.2.1'
+
+
+@pytest.mark.parametrize('raw', ['true', 'false', '1', '', 'other'])
+def test_full_remote_ini_values(tmp_path, raw):
+    path = tmp_path / 'settings.ini'
+    path.write_text(f'[General]\nfull_remote_on_startup={raw}\n', encoding='utf-8')
+    assert read_full_remote_on_startup(path) == (raw == 'true')
 
 
 def test_connect_preferences(tmp_path):
@@ -79,3 +105,5 @@ def test_tray_format_error(tmp_path):
     path.write_text('[General]\nmalformed\nstart_in_tray=true\n', encoding='utf-8')
     with pytest.raises(OSError, match='Cannot read'):
         read_start_in_tray(path)
+    with pytest.raises(OSError, match='Cannot read'):
+        read_full_remote_on_startup(path)

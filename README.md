@@ -26,11 +26,12 @@ Download the executable file for your platform from the [release page](https://g
 
 ## Startup settings
 
-Open the tray icon's context menu and choose **Settings**. The three switches work independently.
+Open the tray icon's context menu and choose **Settings**. The four switches work independently.
 
 - **Start at login** launches the app when you sign in.
 - **Start in tray** keeps the remote hidden on the next launch, whether you start it manually or at login. Click the tray icon or choose **Open** to show the remote. To restart the app, choose **Exit** first.
 - **Auto connect** starts a connection attempt when you turn it on and each time the app launches, including in the tray. It is off by default.
+- **Full remote on startup** opens the remote in Full mode starting with the next launch. Leave it off for Compact (the default). If the app starts in the tray, the mode is set before you first open the remote. Switching modes in the header only affects the current session.
 
 By default the remote opens in a window. If the tray or icon is unavailable, the window opens even when **Start in tray** is on. Your preference is saved for future launches.
 
@@ -82,7 +83,7 @@ pyinstaller --noconfirm --onedir --windowed --icon "./resources/icon32.ico" --ad
 
 ## Application data
 
-The app stores `keys/cert.pem`, `keys/key.pem`, `app.log` and `settings.ini` under `AndroidTVRemoteControl` in the local application data directory (`%LOCALAPPDATA%` on Windows, `~/.local/share` by default on Linux, `~/Library/Application Support` on macOS). The settings file contains **Start in tray**, **Auto connect** and the last successfully connected TV's IPv4 address. Keep both PEM files together and private.
+The app stores `keys/cert.pem`, `keys/key.pem`, `app.log` and `settings.ini` under `AndroidTVRemoteControl` in the local application data directory (`%LOCALAPPDATA%` on Windows, `~/.local/share` by default on Linux, `~/Library/Application Support` on macOS). The settings file contains **Start in tray**, **Auto connect**, **Full remote on startup** and the last successfully connected TV's IPv4 address. Keep both PEM files together and private.
 
 ## Tests
 

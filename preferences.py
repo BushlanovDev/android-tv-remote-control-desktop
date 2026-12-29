@@ -6,6 +6,7 @@ from pathlib import Path
 
 _START_IN_TRAY = 'start_in_tray'
 _AUTO_CONNECT = 'auto_connect'
+_FULL_REMOTE_ON_STARTUP = 'full_remote_on_startup'
 _LAST_IP = 'last_ip'
 
 
@@ -36,6 +37,14 @@ def read_auto_connect(path: Path) -> bool:
 
 def write_auto_connect(path: Path, enabled: bool) -> None:
     _write_setting(path, _AUTO_CONNECT, 'true' if enabled else 'false')
+
+
+def read_full_remote_on_startup(path: Path) -> bool:
+    return _read_settings(path).get('General', _FULL_REMOTE_ON_STARTUP, fallback='false') == 'true'
+
+
+def write_full_remote_on_startup(path: Path, enabled: bool) -> None:
+    _write_setting(path, _FULL_REMOTE_ON_STARTUP, 'true' if enabled else 'false')
 
 
 def read_last_ip(path: Path) -> str | None:

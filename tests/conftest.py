@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import PyQt5
 import pytest
+from PyQt5.QtCore import QRect
 
 import autostart
 import main
@@ -42,6 +43,7 @@ def client(monkeypatch):
 def window(qtbot, tmp_path, monkeypatch, client):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(main.QSystemTrayIcon, 'isSystemTrayAvailable', lambda: False)
+    monkeypatch.setattr(main.MainWindow, '_available_area', lambda self: QRect(0, 0, 1280, 900))
     window = main.MainWindow(tmp_path)
     qtbot.addWidget(window, before_close_func=lambda w: setattr(w, '_is_shutting_down', True))
     window.remote_control.find_android_tv = AsyncMock(return_value=['192.0.2.1'])

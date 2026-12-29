@@ -7,7 +7,13 @@ from PyQt5.QtWidgets import QApplication, QSystemTrayIcon
 
 import main
 from main import MainWindow
-from preferences import read_start_in_tray, write_auto_connect, write_start_in_tray
+from preferences import (
+    read_full_remote_on_startup,
+    read_start_in_tray,
+    write_auto_connect,
+    write_full_remote_on_startup,
+    write_start_in_tray,
+)
 from remote_control import PairingCancelledError
 from ui_widgets import NeuCircleButton
 
@@ -145,6 +151,7 @@ def test_initial_visibility(launch_remote, tmp_path, setting, tray, visible):
     elif setting is not None:
         write_start_in_tray(path, setting)
     window, shows = launch_remote(tray)
+    assert not window._expanded
     assert window.isVisible() is visible
     assert shows == int(visible)
     assert window.remote_control.keys == tmp_path / 'keys'
@@ -155,6 +162,44 @@ def test_initial_visibility(launch_remote, tmp_path, setting, tray, visible):
         assert window.isVisible()
     if setting is True:
         assert read_start_in_tray(path)
+
+
+@pytest.mark.parametrize('tray', ['ready', 'missing', 'bad_icon'])
+@pytest.mark.parametrize('hidden', [True, False])
+@pytest.mark.parametrize('expanded', [True, False])
+def test_remote_mode_at_launch(launch_remote, tmp_path, tray, hidden, expanded):
+    path = tmp_path / 'settings.ini'
+    write_start_in_tray(path, hidden)
+    write_full_remote_on_startup(path, expanded)
+    window, shows = launch_remote(tray)
+    visible = not hidden or tray != 'ready'
+    assert shows == int(visible)
+    assert window._expanded is expanded
+    if not visible:
+        window.tray_icon.contextMenu().actions()[0].trigger()
+    assert window.full.isVisible() is expanded
+    assert window.compact.isVisible() is not expanded
+
+
+def test_mode_read_failure_keeps_tray(launch_remote, tmp_path, monkeypatch):
+    write_start_in_tray(tmp_path / 'settings.ini', True)
+    monkeypatch.setattr(main, 'read_full_remote_on_startup', Mock(side_effect=OSError))
+    window, shows = launch_remote('ready')
+    assert not shows
+    assert not window._expanded
+
+
+@pytest.mark.parametrize('expanded', [True, False])
+def test_manual_mode_is_session_only(launch_remote, tmp_path, expanded):
+    path = tmp_path / 'settings.ini'
+    write_full_remote_on_startup(path, expanded)
+    window, _ = launch_remote('ready')
+    window.mode_button.click()
+    window.hide_button.click()
+    window._toggle_window()
+    assert window.compact.isVisible() is expanded
+    assert window.full.isVisible() is not expanded
+    assert read_full_remote_on_startup(path) is expanded
 
 
 @pytest.fixture
@@ -177,7 +222,7 @@ def test_full_tray(tray_window, monkeypatch):
     tray_window._toggle_window()
     assert tray_window.full.isVisible()
     assert not tray_window.isMinimized()
-    assert tray_window.size() == QSize(340, 537)
+    assert tray_window.size() == QSize(349, 537)
 
 
 def test_hide_action_tracks_tray(tray_window, monkeypatch):
@@ -220,6 +265,34 @@ def test_tray_menu(tray_window):
     toggle.trigger()
     assert tray_window.isVisible()
     assert not tray_window.isMinimized()
+
+
+@pytest.mark.parametrize('expanded', [True, False])
+@pytest.mark.parametrize('hidden', [True, False])
+@pytest.mark.usefixtures('startup')
+def test_full_remote_next_launch(launch_remote, tmp_path, qtbot, expanded, hidden):
+    path = tmp_path / 'settings.ini'
+    write_start_in_tray(path, hidden)
+    write_full_remote_on_startup(path, expanded)
+    window, _ = launch_remote('ready')
+    window._show_settings()
+    dialog = window._settings_dialog
+    qtbot.addWidget(dialog)
+    dialog.full_toggle.click()
+    dialog.close()
+    assert window.isVisible() is not hidden
+    if hidden:
+        window._toggle_window()
+    assert window.full.isVisible() is expanded
+    window.hide()
+    second = MainWindow(tmp_path)
+    qtbot.addWidget(second)
+    second.show_on_startup()
+    assert second.isVisible() is not hidden
+    if hidden:
+        second._toggle_window()
+    assert second.full.isVisible() is not expanded
+    assert second.compact.isVisible() is expanded
 
 
 def test_settings_while_hidden(qtbot, tray_window, startup, tmp_path):

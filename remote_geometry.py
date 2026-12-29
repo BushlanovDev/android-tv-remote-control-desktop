@@ -1,8 +1,12 @@
 from PyQt5.QtCore import QPoint, QRect, QSize
 
+WINDOW_WIDTH = 349
+MAX_HEIGHT = 730
+MIN_UNSCROLLED_HEIGHT = 538
 
-def full_size(area: QRect) -> QSize:
-    return QSize(340, min(730, area.height()))
+
+def remote_size(area: QRect) -> QSize:
+    return QSize(WINDOW_WIDTH, min(MAX_HEIGHT, area.height()))
 
 
 def row_height(window_height: int) -> int:

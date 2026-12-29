@@ -6,8 +6,30 @@ from PyQt5.QtGui import QPalette
 from PyQt5.QtWidgets import QApplication, QWidget
 
 from main import ConnectionState
+from preferences import write_full_remote_on_startup
 from remote_geometry import row_height
 from ui_widgets import RemoteButton
+
+
+@pytest.mark.parametrize('expanded', [True, False])
+def test_full_remote_first_show(window, tmp_path, monkeypatch, expanded):
+    write_full_remote_on_startup(tmp_path / 'settings.ini', expanded)
+    monkeypatch.setattr(window, '_available_area', lambda: QRect(0, 0, 1280, 537))
+    shows = []
+    original = window.showEvent
+
+    def record(event):
+        shows.append((window.full.isVisible(), window.compact.isVisible()))
+        original(event)
+
+    monkeypatch.setattr(window, 'showEvent', record)
+    window.show_on_startup()
+    assert shows == [(expanded, not expanded)]
+    assert window.size() == (QSize(349, 537))
+    button = window.mode_button
+    target = 'compact' if expanded else 'full'
+    assert button._icon_name == f'show-{target}'
+    assert button.toolTip() == button.accessibleName() == f'Show {target} remote'
 
 
 def _assert_no_focus_ring(window):
@@ -38,9 +60,32 @@ async def test_digit_pad_focus(window, client, qtbot):
     client.send_key_command.assert_called_once_with('2')
     qtbot.keyClick(selected, Qt.Key_Escape)
     assert not window.digit_pad.isVisible()
+    client.send_key_command.assert_called_once_with('2')
     toggle.setFocus()
     qtbot.keyClick(toggle, Qt.Key_Tab)
     assert window.focusWidget().accessibleName() == 'Channel up'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('digits', ['', '20'])
+@pytest.mark.parametrize('confirm', [False, True])
+async def test_digit_pad_close_and_confirm(window, client, qtbot, digits, confirm):
+    await window._pair()
+    window.show()
+    window._toggle_digit_pad()
+    pad = window.digit_pad
+    buttons = {button.text(): button for button in pad.findChildren(RemoteButton)}
+    for digit in digits:
+        qtbot.mouseClick(buttons[digit], Qt.LeftButton)
+    expected = [call(digit) for digit in digits]
+    assert client.send_key_command.call_args_list == expected
+    button = pad.layout().itemAtPosition(3, 2 if confirm else 0).widget()
+    qtbot.mouseClick(button, Qt.LeftButton)
+    assert not pad.isVisible()
+    if confirm:
+        expected.append(call('DPAD_CENTER'))
+    assert client.send_key_command.call_args_list == expected
+    assert button.accessibleName() == ('OK' if confirm else 'Close number pad')
 
 
 def test_restore_keyboard_focus(window, qtbot):
@@ -273,6 +318,60 @@ def test_initial_placement_left_to_qt(window, monkeypatch, origin):
     assert not window.testAttribute(Qt.WA_Moved)
 
 
+@pytest.mark.parametrize('height', [1080, 730, 720, 640, 595, 538, 537, 420])
+def test_shared_geometry(window, monkeypatch, height):
+    area = QRect(0, 0, 1280, height)
+    monkeypatch.setattr(window, '_available_area', lambda: area)
+    window.show()
+    QApplication.processEvents()
+    window.move(area.bottomRight() - window.rect().bottomRight())
+    original = window.geometry()
+    assert original.size() == QSize(349, min(height, 730))
+
+    def header_positions():
+        return [
+            widget.mapToGlobal(QPoint())
+            for widget in (
+                window.title_label,
+                window.search_label,
+                window.search_button,
+                window.mode_button,
+                window.hide_button,
+            )
+        ]
+
+    positions = header_positions()
+    for view in (window.compact_view, window.full_view, window.compact_view):
+        QApplication.processEvents()
+        assert view.isVisible()
+        assert window.geometry() == original
+        assert header_positions() == positions
+        assert view.verticalScrollBar().maximum() == max(0, 538 - height)
+        assert not view.horizontalScrollBar().maximum()
+        window.mode_button.click()
+
+
+def test_compact_resizes_with_open_digits(window, monkeypatch):
+    area = QRect(0, 0, 1280, 900)
+    monkeypatch.setattr(window, '_available_area', lambda: area)
+    window.show()
+    window._toggle_digit_pad()
+    for height in (730, 720, 640, 538, 420, 730):
+        area.setHeight(height)
+        window._refresh_screen()
+        QApplication.processEvents()
+        assert window.height() == min(730, height)
+        assert window.compact.rect().contains(window.dpad.geometry())
+        assert window._rockers[0].geometry().bottom() < window.dpad.y()
+        assert window._compact_keys[-1].geometry().bottom() < window.digit_pad.y()
+        assert window.compact_panel.rect().contains(window.digit_pad.geometry())
+        assert window.digit_pad.height() >= window.digit_pad.layout().minimumSize().height()
+        assert window.digit_pad.visibleRegion().boundingRect() == window.digit_pad.rect()
+        if height in (720, 730):
+            assert window.dpad.mapTo(window, QPoint()) == QPoint(78, 483)
+            assert window.digit_pad.mapTo(window, QPoint()) == QPoint(29, 328)
+
+
 def test_screen_change(window, monkeypatch):
     window.show()
     window.mode_button.click()
@@ -281,7 +380,7 @@ def test_screen_change(window, monkeypatch):
         monkeypatch.setattr(window, '_available_area', lambda a=area: a)
         window._refresh_screen()
         height = min(available, 730)
-        assert window.size() == QSize(340, height)
+        assert window.size() == QSize(349, height)
         assert area.contains(window.geometry())
         assert window.full.contentsRect().height() == 16 * row_height(height) + 75
         assert window.hide_button.isVisible()
@@ -300,7 +399,7 @@ async def test_last_row_shadow_and_press(window, qtbot, monkeypatch, height):
     window.full.setAutoFillBackground(True)
     window.show()
     QApplication.processEvents()
-    assert window.full.buttons[1, 1].mapTo(window, QPoint()) == QPoint(44, 97)
+    assert window.full.buttons[1, 1].mapTo(window, QPoint()) == QPoint(48, 97)
     bar = window.full_view.verticalScrollBar()
     assert bar.maximum() == max(0, 538 - height)
     bar.setValue(bar.maximum())
@@ -344,13 +443,13 @@ def test_screen_subscription(window, monkeypatch):
     window.mode_button.click()
     area.setHeight(500)
     screen.availableGeometryChanged.emit(area)
-    assert window.size() == QSize(340, 500)
+    assert window.size() == QSize(349, 500)
     window._watch_screen(None)
     area.setHeight(730)
     screen.availableGeometryChanged.emit(area)
-    assert window.size() == QSize(340, 500)
+    assert window.size() == QSize(349, 500)
     handle.screenChanged.emit(screen)
-    assert window.size() == QSize(340, 730)
+    assert window.size() == QSize(349, 730)
 
 
 @pytest.mark.parametrize('state', [s for s in ConnectionState if s is not ConnectionState.CONNECTED])
@@ -372,11 +471,11 @@ def test_offline_switch(window, client, state):
 async def test_switch_cycles(window, client):
     window.show()
     assert window.compact.isVisible()
-    assert window.size() == QSize(349, 720)
+    assert window.size() == QSize(349, 730)
     assert window.mode_button.toolTip() == 'Show full remote'
     await window._pair()
     original = window.full
-    full_width = 340
+    full_width = 349
     pad_position = window.digit_pad.pos()
     window._toggle_digit_pad()
     assert window.digit_pad.isVisible()
@@ -431,3 +530,41 @@ def test_header_elision(window):
         assert label.fontMetrics().horizontalAdvance(label.display_text()) <= label.width()
         assert label.mapTo(window, label.rect().topRight()).x() < window.search_button.mapTo(window, QPoint()).x()
         window.mode_button.click()
+
+
+@pytest.mark.asyncio
+async def test_scroll_past_power_face(window, client, qtbot, monkeypatch):
+    monkeypatch.setattr(window, '_available_area', lambda: QRect(0, 0, 1280, 478))
+    await window._pair()
+    window.show()
+    power = window._compact_keys[0]
+    _focus(qtbot, power)
+    bar = window.compact_view.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    assert not power.visibleRegion().isEmpty()
+    assert not power.visibleRegion().intersects(power.focus_rect())
+    qtbot.keyClick(window.focusWidget(), Qt.Key_Space)
+    client.send_key_command.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('action', ['close', 'ok', 'escape', 'mode', 'toggle'])
+async def test_return_from_scrolled_digits(window, qtbot, monkeypatch, action):
+    monkeypatch.setattr(window, '_available_area', lambda: QRect(0, 0, 1280, 420))
+    await window._pair()
+    window.show()
+    window._toggle_digit_pad()
+    bar = window.compact_view.verticalScrollBar()
+    assert bar.value() > 0
+    if action == 'escape':
+        qtbot.keyClick(window, Qt.Key_Escape)
+    elif action == 'mode':
+        window.mode_button.click()
+        window.mode_button.click()
+    elif action == 'toggle':
+        window._toggle_digit_pad()
+    else:
+        window.digit_pad.layout().itemAtPosition(3, 2 if action == 'ok' else 0).widget().click()
+    QApplication.processEvents()
+    assert not window.digit_pad.isVisible()
+    assert bar.value() == 0

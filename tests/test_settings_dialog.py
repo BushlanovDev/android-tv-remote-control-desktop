@@ -1,5 +1,5 @@
 import pytest
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QRect, Qt
 from PyQt5.QtWidgets import QApplication
 
 import settings_dialog
@@ -106,6 +106,8 @@ def test_dialog_keyboard(dialog, qtbot):
     qtbot.keyClick(dialog.tray_toggle, Qt.Key_Tab)
     assert dialog.auto_toggle.hasFocus()
     qtbot.keyClick(dialog.auto_toggle, Qt.Key_Tab)
+    assert dialog.full_toggle.hasFocus()
+    qtbot.keyClick(dialog.full_toggle, Qt.Key_Tab)
     assert dialog.close_button.hasFocus()
     qtbot.keyClick(dialog.close_button, Qt.Key_Escape)
     assert not dialog.isVisible()
@@ -156,6 +158,7 @@ def test_tray_read_error(dialog, tmp_path):
     assert dialog.toggle.isEnabled()
     assert not dialog.tray_toggle.isEnabled()
     assert not dialog.auto_toggle.isEnabled()
+    assert not dialog.full_toggle.isEnabled()
     assert not dialog.tray_toggle.isChecked()
     assert 'Could not' in dialog.tray_toggle.hint.text()
     dialog.present()
@@ -164,6 +167,48 @@ def test_tray_read_error(dialog, tmp_path):
     dialog.present()
     assert dialog.tray_toggle.isEnabled()
     assert dialog.tray_toggle.isChecked()
+    assert dialog.full_toggle.isEnabled()
+
+
+def test_full_remote_toggle(dialog, startup, qtbot, tmp_path):
+    changes = []
+    dialog.auto_connect_changed.connect(changes.append)
+    dialog.present()
+    toggle = dialog.full_toggle
+    assert toggle.accessibleName() == 'Full remote on startup'
+    assert toggle.hint.text() == 'Show the number pad and extra controls by default.'
+    assert toggle.hint.height() >= toggle.hint.heightForWidth(toggle.hint.width())
+    assert not toggle.isChecked()
+    qtbot.mouseClick(toggle, Qt.LeftButton, pos=toggle.hint.geometry().center())
+    path = tmp_path / 'settings.ini'
+    assert settings_dialog.read_full_remote_on_startup(path)
+    dialog.close()
+    dialog.present()
+    assert toggle.isChecked()
+    qtbot.keyClick(toggle, Qt.Key_Space)
+    assert not settings_dialog.read_full_remote_on_startup(path)
+    assert not changes
+    startup.write.assert_not_called()
+
+
+def test_full_remote_write_error(dialog, tmp_path, monkeypatch):
+    path = tmp_path / 'settings.ini'
+    settings_dialog.write_full_remote_on_startup(path, True)
+    dialog.present()
+    toggle = dialog.full_toggle
+
+    def fail(path, enabled):
+        raise OSError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(settings_dialog, 'write_full_remote_on_startup', fail)
+        toggle.click()
+    assert toggle.isChecked()
+    assert 'Could not' in toggle.hint.text()
+    assert settings_dialog.read_full_remote_on_startup(path)
+    toggle.click()
+    assert not settings_dialog.read_full_remote_on_startup(path)
+    assert toggle.hint.text() == toggle.default_hint
 
 
 def test_auto_connect_toggle(dialog, qtbot, tmp_path):
@@ -209,3 +254,32 @@ def test_tray_write_error(dialog, monkeypatch):
     assert dialog.tray_toggle.isEnabled()
     assert 'Could not' in dialog.tray_toggle.hint.text()
     assert dialog.toggle.isEnabled()
+
+
+@pytest.mark.parametrize('height', [360, 480, 900])
+def test_settings_fit_screen(dialog, qtbot, monkeypatch, height):
+    area = QRect(0, 0, 1280, height)
+    monkeypatch.setattr(type(QApplication.primaryScreen()), 'availableGeometry', lambda self: area)
+    dialog.present()
+    QApplication.processEvents()
+    assert area.contains(dialog.geometry())
+    dialog.toggle.setFocus()
+    for toggle in (dialog.toggle, dialog.tray_toggle, dialog.auto_toggle):
+        qtbot.keyClick(toggle, Qt.Key_Tab)
+    assert dialog.full_toggle.hasFocus()
+    assert dialog.full_toggle.visibleRegion().boundingRect() == dialog.full_toggle.rect()
+    assert dialog.close_button.visibleRegion().boundingRect() == dialog.close_button.rect()
+    qtbot.keyClick(dialog.full_toggle, Qt.Key_Space)
+    assert dialog.full_toggle.isChecked()
+
+
+def test_settings_follow_available_height(dialog):
+    dialog.present()
+    screen = dialog.windowHandle().screen()
+    for height, scroll in ((900, False), (360, True), (900, False)):
+        area = QRect(0, 0, 1280, height)
+        screen.availableGeometryChanged.emit(area)
+        QApplication.processEvents()
+        assert area.contains(dialog.geometry())
+        assert dialog.view.verticalScrollBar().isVisible() is scroll
+        assert not dialog.view.horizontalScrollBar().maximum()

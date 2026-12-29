@@ -119,6 +119,10 @@ def surface_gradient(painter: QPainter, rect: QRectF, *stops: tuple[float, str])
     return brush
 
 
+def popup_background(painter: QPainter, rect: QRectF) -> QBrush:
+    return surface_gradient(painter, rect, (0, CARD_TOP), (1, '#202126'))
+
+
 def _paint_circle_halo(painter: QPainter, rect: QRectF, pressed: bool, enabled: bool) -> None:
     """Pair a cool upper highlight with a soft lower shadow inside the widget padding."""
     if pressed:
@@ -328,6 +332,10 @@ class NeuCircleButton(RemoteButton):
         self.setMouseTracking(True)
         self.setFont(_ui_font(max(s(11), s(diameter * 0.30))))
 
+    def set_padding(self, padding: int) -> None:
+        side = self._diameter + 2 * padding
+        self.setFixedSize(side, side)
+
     def set_action_name(self, action: str) -> None:
         self.setToolTip(action)
         self.setAccessibleName(action)
@@ -462,25 +470,30 @@ class NeuPill(QWidget):
         self.top_button.set_action_name(f'{action} up')
         self.bottom_button = NeuCircleButton(38, icon=bottom_icon, kind='flat', parent=self)
         self.bottom_button.set_action_name(f'{action} down')
-        center_x = self.width() // 2
-        self.top_button.move(center_x - self.top_button.width() // 2, SHADOW_PAD + s(8))
-        self.bottom_button.move(
-            center_x - self.bottom_button.width() // 2,
-            SHADOW_PAD + self._height - s(8) - self.bottom_button.height(),
-        )
-
         self.caption = QLabel(label, self)
         self.caption.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.caption.setAlignment(Qt.AlignCenter)
         self.caption.setFont(_ui_font(s(12)))
         self.caption.setStyleSheet(f'color: {CAPTION_COLOR}; background: transparent;')
+        self.fit_height(self._height, SHADOW_PAD)
+
+    def fit_height(self, height: int, padding: int) -> None:
+        self._height = height
+        self.setFixedHeight(height + 2 * padding)
+        center_x = self.width() // 2
+        self.top_button.move(center_x - self.top_button.width() // 2, padding + s(8))
+        self.bottom_button.move(
+            center_x - self.bottom_button.width() // 2,
+            padding + self._height - s(8) - self.bottom_button.height(),
+        )
+
         self.caption.setGeometry(0, 0, self.width(), self.height())
 
     @override
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(SHADOW_PAD, SHADOW_PAD, self._width, self._height)
+        rect = QRectF(SHADOW_PAD, (self.height() - self._height) / 2, self._width, self._height)
         radius = rect.width() / 2
         painter.setBrush(QColor('#24252A'))
         painter.setPen(QPen(QColor(0, 0, 0, 26), 1))
@@ -512,6 +525,12 @@ class DPadWidget(QWidget):
         self.setFixedSize(self._diameter + 2 * SHADOW_PAD, self._diameter + 2 * SHADOW_PAD)
         self.setMouseTracking(True)
         self.setAccessibleName('Directional pad')
+
+    def fit_diameter(self, diameter: int, padding: int) -> None:
+        self._diameter = diameter
+        self._inner_diameter = diameter * 0.46
+        side = diameter + 2 * padding
+        self.setFixedSize(side, side)
 
     def _paint_directions(
         self,
@@ -680,6 +699,7 @@ class DigitPad(QWidget):
     """Overlay panel with channel number buttons."""
 
     digit = pyqtSignal(str)
+    confirmed = pyqtSignal()
     closed = pyqtSignal()
 
     def __init__(self, width: int = 292, parent: QWidget | None = None) -> None:
@@ -692,6 +712,7 @@ class DigitPad(QWidget):
         panel_height = 4 * cell + 3 * spacing + 2 * margin
         self.setFixedSize(panel_width + 2 * SHADOW_PAD, panel_height + 2 * SHADOW_PAD)
 
+        self._natural_height = self.height()
         layout = QGridLayout(self)
         layout.setContentsMargins(SHADOW_PAD + margin, SHADOW_PAD + margin, SHADOW_PAD + margin, SHADOW_PAD + margin)
         layout.setSpacing(spacing)
@@ -701,23 +722,35 @@ class DigitPad(QWidget):
             button.set_action_name(str(number))
             button.setText(str(number))
             button.clicked.connect(lambda _checked=False, n=str(number): self.digit.emit(n))
-            layout.addWidget(button, (number - 1) // 3, (number - 1) % 3)
+            layout.addWidget(button, (number - 1) // 3, (number - 1) % 3, Qt.AlignCenter)
 
         zero_button = NeuCircleButton(button_size, parent=self, pad=16)
         zero_button.set_action_name('0')
         zero_button.setText('0')
         zero_button.clicked.connect(lambda _checked=False: self.digit.emit('0'))
-        layout.addWidget(zero_button, 3, 1)
+        layout.addWidget(zero_button, 3, 1, Qt.AlignCenter)
 
-        close_button = NeuCircleButton(button_size, icon='close', kind='ghost', parent=self, pad=16)
+        close_button = NeuCircleButton(button_size, icon='close', parent=self, pad=16)
         close_button.set_action_name('Close number pad')
         close_button.clicked.connect(self.closed.emit)
-        layout.addWidget(close_button, 3, 0)
+        layout.addWidget(close_button, 3, 0, Qt.AlignCenter)
 
         done_button = NeuCircleButton(button_size, icon='check', parent=self, pad=16)
-        done_button.set_action_name('Done')
-        done_button.clicked.connect(self.closed.emit)
-        layout.addWidget(done_button, 3, 2)
+        done_button.set_action_name('OK')
+        done_button.clicked.connect(self.confirmed.emit)
+        layout.addWidget(done_button, 3, 2, Qt.AlignCenter)
+
+    def fit_height(self, available: int) -> None:
+        # Keep the digit faces and column centres fixed while tightening the four rows.
+        height = min(self._natural_height, available)
+        padding = max(4, s(16) - (self._natural_height - height + 7) // 8)
+        for button in self.findChildren(NeuCircleButton):
+            button.set_padding(padding)
+        self.layout().setVerticalSpacing(min(s(10), (height - 2 * SHADOW_PAD - 4 * (s(45) + 2 * padding) - 20) // 3))
+        margin = SHADOW_PAD + s(12)
+        vertical = margin - int(height < self._natural_height)
+        self.layout().setContentsMargins(margin, vertical, margin, vertical)
+        self.setFixedHeight(height)
 
     @override
     def paintEvent(self, event) -> None:
@@ -730,6 +763,6 @@ class DigitPad(QWidget):
             self.height() - 2 * SHADOW_PAD,
         )
         paint_panel_shadow(painter, rect, s(26))
-        painter.setBrush(surface_gradient(painter, rect, (0, CARD_TOP), (1, '#202126')))
+        painter.setBrush(popup_background(painter, rect))
         painter.setPen(QPen(QColor(255, 255, 255, 14), 1))
         painter.drawRoundedRect(rect, s(26), s(26))

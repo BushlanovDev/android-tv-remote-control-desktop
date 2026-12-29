@@ -3,19 +3,26 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import override
 
-from PyQt5.QtCore import QPoint, QRectF, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QCursor, QPainter
-from PyQt5.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QVBoxLayout
+from PyQt5 import sip
+from PyQt5.QtCore import QPoint, QRect, QRectF, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QCursor, QPainter, QScreen
+from PyQt5.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 import autostart
-from preferences import read_auto_connect, read_start_in_tray, write_auto_connect, write_start_in_tray
+from full_remote import RemoteViewport
+from preferences import (
+    read_auto_connect,
+    read_full_remote_on_startup,
+    read_start_in_tray,
+    write_auto_connect,
+    write_full_remote_on_startup,
+    write_start_in_tray,
+)
 from remote_geometry import window_rect
 from ui_widgets import (
     ACCENT_COLOR,
     BUTTON_BOTTOM,
     BUTTON_TOP,
-    CARD_BOTTOM,
-    CARD_TOP,
     SHADOW_PAD,
     TEXT_COLOR,
     TEXT_DIM_COLOR,
@@ -23,6 +30,7 @@ from ui_widgets import (
     RemoteButton,
     _ui_font,
     paint_panel_shadow,
+    popup_background,
     s,
     surface_gradient,
 )
@@ -31,6 +39,7 @@ logger = logging.getLogger(__name__)
 _HINT = 'Launch the app when I sign in.'
 _TRAY_HINT = 'Hide the remote on startup.'
 _AUTO_HINT = 'Connect on startup and retry after 20 seconds if needed.'
+_FULL_HINT = 'Show the number pad and extra controls by default.'
 _CONFLICT = 'Another startup entry exists. Check your login items.'
 _READ_ERROR = 'Could not read startup settings. Reopen Settings to retry.'
 _WRITE_ERROR = 'Could not update startup settings. Try again.'
@@ -89,6 +98,7 @@ class SettingsDialog(QDialog):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_QuitOnClose, False)
         self._drag_offset: QPoint | None = None
+        self._watched_screen: QScreen | None = None
         self.setFixedWidth(305 + 2 * SHADOW_PAD)
 
         self.close_button = NeuCircleButton(38, icon='close', kind='ghost', pad=0)
@@ -102,49 +112,89 @@ class SettingsDialog(QDialog):
         self.tray_toggle.clicked.connect(lambda enabled: self._save(self.tray_toggle, write_start_in_tray, enabled))
         self.auto_toggle = SettingsToggle('Auto connect', _AUTO_HINT)
         self.auto_toggle.clicked.connect(self._apply_auto_connect)
+        self.full_toggle = SettingsToggle('Full remote on startup', _FULL_HINT)
+        self.full_toggle.clicked.connect(
+            lambda enabled: self._save(self.full_toggle, write_full_remote_on_startup, enabled)
+        )
 
         header = QHBoxLayout()
-        header.setContentsMargins(8, 0, 0, 0)
         header.addWidget(_label(self.windowTitle(), s(16)))
         header.addWidget(self.close_button)
+        # Reserve space in the right margin for the scrollbar so hints never rewrap.
+        header.setContentsMargins(8, 0, 12, 0)
+        self.rows = QWidget()
+        self.rows.setFixedWidth(self.width() - 2 * (SHADOW_PAD + 16))
+        rows = QVBoxLayout(self.rows)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(12)
+        for toggle in (self.toggle, self.tray_toggle, self.auto_toggle, self.full_toggle):
+            rows.addWidget(toggle)
+        self.view = RemoteViewport(self.rows)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(SHADOW_PAD + 16, SHADOW_PAD + 18, SHADOW_PAD + 16, SHADOW_PAD + 21)
+        layout.setContentsMargins(SHADOW_PAD + 16, SHADOW_PAD + 18, SHADOW_PAD + 4, SHADOW_PAD + 21)
         layout.setSpacing(12)
         layout.addLayout(header)
-        layout.addWidget(self.toggle)
-        layout.addWidget(self.tray_toggle)
-        layout.addWidget(self.auto_toggle)
+        layout.addWidget(self.view, 1)
         self.setTabOrder(self.toggle, self.tray_toggle)
         self.setTabOrder(self.tray_toggle, self.auto_toggle)
-        self.setTabOrder(self.auto_toggle, self.close_button)
+        self.setTabOrder(self.auto_toggle, self.full_toggle)
+        self.setTabOrder(self.full_toggle, self.close_button)
 
     def present(self) -> None:
         self._refresh()
         self._load(self.tray_toggle, read_start_in_tray)
         self._load(self.auto_toggle, read_auto_connect)
+        self._load(self.full_toggle, read_full_remote_on_startup)
         screen = QApplication.screenAt(self.geometry().center()) if self.testAttribute(Qt.WA_WState_Created) else None
-        if screen:
-            origin = self.pos()
-        else:
-            screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
-            origin = screen.availableGeometry().center() - self.rect().center()
-        self.setGeometry(window_rect(screen.availableGeometry(), origin, self.size()))
+        area = (screen or QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()).availableGeometry()
+        self._fit_area(area, center=screen is None)
         self.showNormal()
         self.raise_()
         self.activateWindow()
+
+    @override
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        handle = self.windowHandle()
+        handle.screenChanged.connect(self._watch_screen)
+        self._watch_screen(handle.screen())
+
+    @override
+    def hideEvent(self, event) -> None:
+        self.windowHandle().screenChanged.disconnect(self._watch_screen)
+        self._watch_screen(None)
+        super().hideEvent(event)
+
+    def _watch_screen(self, screen: QScreen | None) -> None:
+        previous = self._watched_screen
+        if previous is not None and not sip.isdeleted(previous):
+            previous.availableGeometryChanged.disconnect(self._fit_area)
+        self._watched_screen = screen
+        if screen is not None:
+            screen.availableGeometryChanged.connect(self._fit_area)
+            self._fit_area(screen.availableGeometry())
 
     def _show_status(self, toggle: SettingsToggle, message: str, *, enabled: bool = True) -> None:
         toggle.setEnabled(enabled)
         toggle.setAccessibleDescription(message)
         toggle.hint.setText(message)
-        width = self.width() - self.layout().contentsMargins().left() - self.layout().contentsMargins().right()
-        toggle.setFixedHeight(max(72, toggle.layout().totalHeightForWidth(width)))
-        self.setFixedHeight(self.layout().sizeHint().height())
+        toggle.setFixedHeight(max(72, toggle.layout().totalHeightForWidth(self.rows.width())))
         if self.isVisible():
-            area = self.screen().availableGeometry()
-            self.setGeometry(window_rect(area, self.pos(), self.size()))
-        self.layout().activate()
-        toggle.layout().activate()
+            self._fit_area(self.screen().availableGeometry())
+            if toggle.hasFocus():
+                self.view.ensureWidgetVisible(toggle, 0, 0)
+
+    def _fit_area(self, area: QRect, *, center: bool = False) -> None:
+        self.rows.setFixedHeight(self.rows.layout().sizeHint().height())
+        layout = self.layout()
+        margins = layout.contentsMargins()
+        header = layout.itemAt(0).sizeHint().height()
+        height = margins.top() + header + layout.spacing() + self.rows.height() + margins.bottom()
+        self.setFixedHeight(min(height, area.height()))
+        origin = area.center() - self.rect().center() if center else self.pos()
+        self.setGeometry(window_rect(area, origin, self.size()))
+        layout.activate()
+        self.rows.layout().activate()
 
     def _load(self, toggle: SettingsToggle, read: Callable[[Path], bool]) -> None:
         try:
@@ -204,12 +254,12 @@ class SettingsDialog(QDialog):
         painter.setRenderHint(QPainter.Antialiasing)
         panel = QRectF(self.rect()).adjusted(SHADOW_PAD, SHADOW_PAD, -SHADOW_PAD, -SHADOW_PAD)
         paint_panel_shadow(painter, panel, 27)
-        painter.setBrush(surface_gradient(painter, panel, (0, CARD_TOP), (1, CARD_BOTTOM)))
+        painter.setBrush(popup_background(painter, panel))
         painter.drawRoundedRect(panel, 27, 27)
 
     @override
     def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton and SHADOW_PAD <= event.y() < self.toggle.y():
+        if event.button() == Qt.LeftButton and SHADOW_PAD <= event.y() < self.view.y():
             handle = self.windowHandle()
             if handle is None or not handle.startSystemMove():
                 self._drag_offset = event.globalPos() - self.pos()
