@@ -39,6 +39,11 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           python -m pip install pyinstaller==6.15.0
-          pyinstaller --onedir --windowed --icon resources/icon32.ico --add-data "resources/icon32.ico:resources" --hidden-import zeroconf._utils.ipaddress --hidden-import zeroconf._handlers.answers main.py
-          if (!(Test-Path dist/main/_internal/resources/icon32.ico)) { throw "Missing runtime icon" }
-          if (Get-ChildItem dist/main -Recurse -Filter *.pem | Where-Object Name -In 'key.pem','cert.pem') { throw "Unexpected credentials" }
+          pyinstaller --name tv-remote-control --onedir --windowed --icon resources/icon32.ico --add-data "resources/icon32.ico:resources" --add-data "resources/icons:resources/icons" --hidden-import zeroconf._utils.ipaddress --hidden-import zeroconf._handlers.answers main.py
+          if (!(Test-Path dist/tv-remote-control/_internal/resources/icon32.ico)) { throw "Missing runtime icon" }
+          $expected = @(Get-ChildItem -LiteralPath 'resources/icons' -File -Filter '*.svg' | Select-Object -ExpandProperty Name)
+          $actual = @(Get-ChildItem -LiteralPath 'dist/tv-remote-control/_internal/resources/icons' -File -Filter '*.svg' | Select-Object -ExpandProperty Name)
+          if ($expected.Count -ne 29 -or $actual.Count -ne 29) { throw 'Expected 29 SVG icons' }
+          if (Compare-Object -ReferenceObject $expected -DifferenceObject $actual -CaseSensitive) { throw 'SVG names differ' }
+          if (!(Get-ChildItem -LiteralPath 'dist/tv-remote-control/_internal' -Recurse -File -Filter 'Qt5Svg.dll')) { throw 'Qt5Svg.dll missing' }
+          if (Get-ChildItem dist/tv-remote-control -Recurse -Filter *.pem | Where-Object Name -In 'key.pem','cert.pem') { throw "Unexpected credentials" }

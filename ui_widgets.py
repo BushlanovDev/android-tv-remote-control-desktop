@@ -6,35 +6,43 @@ themes, fonts or emoji glyphs.
 """
 
 import math
+import random
+from functools import cache, lru_cache
 from typing import override
 
-from PyQt5.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, pyqtSignal
+from PyQt5.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import (
+    QBrush,
     QColor,
     QCursor,
     QFont,
+    QImage,
     QLinearGradient,
     QPainter,
-    QPainterPath,
-    QPainterPathStroker,
     QPen,
-    QPolygonF,
     QRadialGradient,
+    QTransform,
 )
 from PyQt5.QtWidgets import (
     QAbstractButton,
     QGridLayout,
     QLabel,
+    QScrollArea,
+    QSizePolicy,
     QWidget,
 )
 
-CARD_TOP = '#2C2D33'
-CARD_BOTTOM = '#19191C'
+from icons import draw_icon
+
+CARD_TOP = '#2D2E34'
+CARD_BOTTOM = '#18181B'
 BUTTON_TOP = '#2D2E34'
-BUTTON_BOTTOM = '#232429'
+BUTTON_BOTTOM = '#222328'
 BUTTON_PRESSED_TOP = '#1A1B20'
 BUTTON_PRESSED_BOTTOM = '#25262B'
-HOVER_COLOR = '#303137'
+HOVER_COLOR = '#323339'
+HOVER_FOREGROUND = '#E5E8F1'
+HEADER_HOVER = '#383941'
 TEXT_COLOR = '#CAD1E0'
 TEXT_BRIGHT_COLOR = '#E6E6EB'
 TEXT_DIM_COLOR = '#949AA6'
@@ -52,14 +60,10 @@ def s(v: float) -> int:
 # D-pad look (matched to the mockup): the disk fades into the card towards the
 # bottom-right, and the OK centre is a recessed well outlined by a light ring.
 DPAD_DISK_BOTTOM = '#1C1C21'
-DPAD_WELL_TOP = '#242429'
-DPAD_WELL_BOTTOM = '#1B1B20'
+DPAD_WELL_TOP = '#25252B'
+DPAD_WELL_BOTTOM = '#1A1A1F'
 DPAD_RING_COLOR = '#313238'
 CAPTION_COLOR = '#BCCBDD'
-# Painted arrow dimensions as fractions of the disk diameter.
-_ARROW_HEIGHT = 0.091
-_ARROW_HALF_WIDTH = 0.050
-_ARROW_ROUNDING = s(2.2)  # arrow corner radius in design px
 # Hover/press circles sit halfway between the OK well and the disk edge.
 _ZONE_CENTER_RADIUS = 0.365
 _ZONE_DIAMETER = 0.23
@@ -79,8 +83,44 @@ def _ui_font(pixel_size: int, weight: QFont.Weight = QFont.Normal) -> QFont:
     return font
 
 
-def _pt(rect: QRectF, fx: float, fy: float) -> QPointF:
-    return QPointF(rect.left() + rect.width() * fx, rect.top() + rect.height() * fy)
+@cache
+def _dither_tile() -> QBrush:
+    """Fixed monochrome noise, one 8-bit step wide in a 16-bit channel."""
+    size = 64
+    tile = QImage(size, size, QImage.Format_RGBX64)
+    for i, value in enumerate(random.Random(0).randbytes(size * size)):
+        tile.setPixelColor(i % size, i // size, QColor.fromRgba64(value, value, value, 65535))
+    return QBrush(tile)
+
+
+@lru_cache(maxsize=16)
+def _gradient_image(width: int, height: int, stops: tuple[tuple[float, str], ...]) -> QImage:
+    # Keep fractional shades until the final conversion to the screen's 8-bit channels.
+    image = QImage(width, height, QImage.Format_RGBX64)
+    gradient = QLinearGradient(0, 0, width, height)
+    for position, color in stops:
+        # Offset by half a step so the additive dither preserves the mean brightness.
+        channels = (max(0, channel - 0.5 / 255) for channel in QColor(color).getRgbF()[:3])
+        gradient.setColorAt(position, QColor.fromRgbF(*channels))
+    painter = QPainter(image)
+    painter.fillRect(image.rect(), gradient)
+    painter.setCompositionMode(QPainter.CompositionMode_Plus)
+    painter.fillRect(image.rect(), _dither_tile())
+    painter.end()
+    return image.convertToFormat(QImage.Format_RGB32)
+
+
+def surface_gradient(painter: QPainter, rect: QRectF, *stops: tuple[float, str]) -> QBrush:
+    """Anchor a dithered diagonal gradient to the surface at the display's pixel density."""
+    scale = painter.device().devicePixelRatioF()
+    image = _gradient_image(math.ceil(rect.width() * scale), math.ceil(rect.height() * scale), stops)
+    brush = QBrush(image)
+    brush.setTransform(QTransform.fromTranslate(rect.x(), rect.y()).scale(1 / scale, 1 / scale))
+    return brush
+
+
+def popup_background(painter: QPainter, rect: QRectF) -> QBrush:
+    return surface_gradient(painter, rect, (0, CARD_TOP), (1, '#202126'))
 
 
 def _paint_circle_halo(painter: QPainter, rect: QRectF, pressed: bool, enabled: bool) -> None:
@@ -88,18 +128,21 @@ def _paint_circle_halo(painter: QPainter, rect: QRectF, pressed: bool, enabled: 
     if pressed:
         return
     radius = rect.width() / 2
-    pad = min(rect.left(), rect.top())
-    offset = pad * 0.26
-    outer = radius + pad - offset
+    spread = min(rect.left(), rect.top(), radius * 0.8)
+    offset = spread * 0.28
+    inner = radius - math.sqrt(2) * offset
+    outer = radius + spread - offset
     painter.setPen(Qt.NoPen)
-    for delta, color in ((-offset, QColor(157, 162, 187, 22)), (offset, QColor(0, 0, 0, 72))):
-        if not enabled:
-            color.setAlpha(color.alpha() // 2)
+    for delta, color in ((-offset, QColor(157, 162, 187, 14)), (offset, QColor(0, 0, 0, 45))):
+        opacity = color.alphaF() if enabled else color.alphaF() / 2
         center = rect.center() + QPointF(delta, delta)
         gradient = QRadialGradient(center, outer)
-        gradient.setColorAt((radius - offset) / outer, color)
-        color.setAlpha(0)
-        gradient.setColorAt(1, color)
+        # Start at the nearest point on the rim and taper smoothly to transparent.
+        steps = 12
+        for step in range(steps + 1):
+            t = step / steps
+            color.setAlphaF(opacity * (1 - t * t) ** 4)
+            gradient.setColorAt((inner + t * (outer - inner)) / outer, color)
         painter.setBrush(gradient)
         painter.drawEllipse(center, outer, outer)
 
@@ -113,15 +156,18 @@ def paint_panel_shadow(painter: QPainter, rect: QRectF, radius: float) -> None:
         painter.drawRoundedRect(shadow, radius + i, radius + i)
 
 
-def _paint_body(painter: QPainter, rect: QRectF, pressed: bool, hovered: bool = False) -> None:
-    gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
-    if pressed:
-        gradient.setColorAt(0.0, QColor(BUTTON_PRESSED_TOP))
-        gradient.setColorAt(1.0, QColor(BUTTON_PRESSED_BOTTOM))
+def _paint_body(
+    painter: QPainter,
+    rect: QRectF,
+    pressed: bool,
+    hovered: bool = False,
+    colors: tuple[str, str] = (BUTTON_TOP, BUTTON_BOTTOM),
+) -> None:
+    if hovered and not pressed:
+        painter.setBrush(QColor(HOVER_COLOR))
     else:
-        gradient.setColorAt(0.0, QColor(HOVER_COLOR if hovered else BUTTON_TOP))
-        gradient.setColorAt(1.0, QColor(BUTTON_BOTTOM))
-    painter.setBrush(gradient)
+        top, bottom = (BUTTON_PRESSED_TOP, BUTTON_PRESSED_BOTTOM) if pressed else colors
+        painter.setBrush(surface_gradient(painter, rect, (0, top), (1, bottom)))
     painter.setPen(Qt.NoPen)
     painter.drawEllipse(rect)
 
@@ -136,147 +182,129 @@ def _paint_rim(painter: QPainter, rect: QRectF, pressed: bool) -> None:
     painter.setPen(Qt.NoPen)
 
 
-def _draw_power(painter: QPainter, rect: QRectF, color: QColor) -> None:
-    center = rect.center()
-    radius = rect.width() * 0.34
-    arc_rect = QRectF(
-        center.x() - radius,
-        center.y() - radius + rect.height() * 0.03,
-        2 * radius,
-        2 * radius,
-    )
-    painter.drawArc(arc_rect, 125 * 16, 290 * 16)
-    painter.drawLine(_pt(rect, 0.5, 0.14), QPointF(center.x(), center.y() - radius * 0.15))
-
-
-def _draw_back(painter: QPainter, rect: QRectF, color: QColor) -> None:
-    painter.drawLine(_pt(rect, 0.84, 0.5), _pt(rect, 0.16, 0.5))
-    painter.drawPolyline(QPolygonF([_pt(rect, 0.46, 0.20), _pt(rect, 0.16, 0.5), _pt(rect, 0.46, 0.80)]))
-
-
-def _draw_menu(painter: QPainter, rect: QRectF, color: QColor) -> None:
-    pen = painter.pen()
-    for fy in (0.24, 0.5, 0.76):
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(color)
-        dot_center = _pt(rect, 0.18, fy)
-        painter.drawEllipse(dot_center, pen.widthF() * 0.74, pen.widthF() * 0.74)
-        painter.setBrush(Qt.NoBrush)
-        painter.setPen(pen)
-        painter.drawLine(_pt(rect, 0.36, fy), _pt(rect, 0.84, fy))
-
-
-def _draw_mute(painter: QPainter, rect: QRectF, color: QColor) -> None:
-    painter.setBrush(color)
-    painter.drawPolygon(
-        QPolygonF(
-            [
-                _pt(rect, 0.20, 0.38),
-                _pt(rect, 0.36, 0.38),
-                _pt(rect, 0.54, 0.22),
-                _pt(rect, 0.54, 0.78),
-                _pt(rect, 0.36, 0.62),
-                _pt(rect, 0.20, 0.62),
-            ]
-        )
-    )
-    painter.setBrush(Qt.NoBrush)
-    painter.drawArc(QRectF(_pt(rect, 0.26, 0.12), _pt(rect, 0.88, 0.88)), -18 * 16, 82 * 16)
-    painter.drawArc(QRectF(_pt(rect, 0.44, 0.30), _pt(rect, 0.72, 0.70)), 0, 54 * 16)
-    painter.drawLine(_pt(rect, 0.16, 0.16), _pt(rect, 0.84, 0.84))
-
-
-def _draw_home(painter: QPainter, rect: QRectF, color: QColor) -> None:
-    painter.setBrush(color)
-    painter.drawPolygon(
-        QPolygonF(
-            [
-                _pt(rect, 0.50, 0.16),
-                _pt(rect, 0.80, 0.42),
-                _pt(rect, 0.72, 0.42),
-                _pt(rect, 0.72, 0.80),
-                _pt(rect, 0.58, 0.80),
-                _pt(rect, 0.58, 0.58),
-                _pt(rect, 0.42, 0.58),
-                _pt(rect, 0.42, 0.80),
-                _pt(rect, 0.28, 0.80),
-                _pt(rect, 0.28, 0.42),
-                _pt(rect, 0.20, 0.42),
-            ]
-        )
-    )
-    painter.setBrush(Qt.NoBrush)
-
-
-def _draw_refresh(painter: QPainter, rect: QRectF, color: QColor) -> None:
-    arc_rect = QRectF(_pt(rect, 0.15, 0.15), _pt(rect, 0.85, 0.85))
-    painter.drawArc(arc_rect, 0, 278 * 16)
-    painter.setPen(Qt.NoPen)
-    painter.setBrush(color)
-    painter.drawPolygon(QPolygonF([_pt(rect, 0.67, 0.40), _pt(rect, 0.85, 0.65), _pt(rect, 1.03, 0.40)]))
-
-
-def _draw_chevron_up(painter: QPainter, rect: QRectF, color: QColor) -> None:
-    painter.drawPolyline(QPolygonF([_pt(rect, 0.28, 0.60), _pt(rect, 0.50, 0.38), _pt(rect, 0.72, 0.60)]))
-
-
-def _draw_chevron_down(painter: QPainter, rect: QRectF, color: QColor) -> None:
-    painter.drawPolyline(QPolygonF([_pt(rect, 0.28, 0.40), _pt(rect, 0.50, 0.62), _pt(rect, 0.72, 0.40)]))
-
-
-def _draw_plus(painter: QPainter, rect: QRectF, color: QColor) -> None:
-    painter.drawLine(_pt(rect, 0.5, 0.20), _pt(rect, 0.5, 0.80))
-    painter.drawLine(_pt(rect, 0.20, 0.5), _pt(rect, 0.80, 0.5))
-
-
-def _draw_minus(painter: QPainter, rect: QRectF, color: QColor) -> None:
-    painter.drawLine(_pt(rect, 0.20, 0.5), _pt(rect, 0.80, 0.5))
-
-
-def _draw_close(painter: QPainter, rect: QRectF, color: QColor) -> None:
-    painter.drawLine(_pt(rect, 0.24, 0.24), _pt(rect, 0.76, 0.76))
-    painter.drawLine(_pt(rect, 0.76, 0.24), _pt(rect, 0.24, 0.76))
-
-
-def _draw_check(painter: QPainter, rect: QRectF, color: QColor) -> None:
-    painter.drawPolyline(QPolygonF([_pt(rect, 0.20, 0.52), _pt(rect, 0.42, 0.74), _pt(rect, 0.82, 0.28)]))
-
-
-_ICON_PAINTERS = {
-    'power': _draw_power,
-    'back': _draw_back,
-    'menu': _draw_menu,
-    'mute': _draw_mute,
-    'home': _draw_home,
-    'refresh': _draw_refresh,
-    'chevron-up': _draw_chevron_up,
-    'chevron-down': _draw_chevron_down,
-    'plus': _draw_plus,
-    'minus': _draw_minus,
-    'close': _draw_close,
-    'check': _draw_check,
-}
-
-
-def _draw_icon(painter: QPainter, name: str, rect: QRectF, color: QColor) -> None:
-    stroke = 0.13 if name.startswith('chevron') else 0.105 if name in ('plus', 'minus') else 0.08
-    pen = QPen(color, max(1.5, rect.width() * stroke))
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
-    painter.setPen(pen)
-    painter.setBrush(Qt.NoBrush)
-    painter_fn = _ICON_PAINTERS.get(name)
-    if painter_fn:
-        painter_fn(painter, rect, color)
-
-
 def _circle_offset(widget: QWidget, pos: QPoint) -> QPointF:
     """Measure from the painted centre to the centre of the mouse pixel."""
     return QPointF(pos.x() + 0.5 - widget.width() / 2, pos.y() + 0.5 - widget.height() / 2)
 
 
-class NeuCircleButton(QAbstractButton):
-    """Round neumorphic button with a painter-drawn icon or text label.
+class StatusLabel(QLabel):
+    def __init__(self, text: str):
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setText(text)
+
+    @override
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.setToolTip(text)
+
+    def display_text(self) -> str:
+        return self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.contentsRect().width())
+
+    @override
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(self.contentsRect(), self.alignment() | Qt.TextSingleLine, self.display_text())
+
+
+class _FocusRing(QWidget):
+    """Draw outside the button without enlarging its hit area or its layout cell."""
+
+    def __init__(self, button: 'RemoteButton', *, scroll_into_view: bool) -> None:
+        super().__init__(button.window())
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._button = button
+        # A scroll area moves the panel, not the individual buttons.
+        widget = button
+        while widget is not self.parentWidget():
+            if scroll_into_view and isinstance(widget, QScrollArea):
+                widget.ensureWidgetVisible(button)
+            widget.installEventFilter(self)
+            widget = widget.parentWidget()
+        self._follow_button()
+        self.show()
+
+    def _follow_button(self) -> None:
+        offset = self._button.mapTo(self.parentWidget(), QPoint())
+        self.setGeometry(self._button.focus_rect().translated(offset).adjusted(-3, -3, 3, 3))
+
+    @override
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() in (QEvent.Move, QEvent.Resize) and not self.isHidden():
+            self._follow_button()
+        return False
+
+    @override
+    def paintEvent(self, event) -> None:
+        visible = self._button.visibleRegion().boundingRect()
+        if visible.isEmpty():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        offset = self._button.mapTo(self.parentWidget(), QPoint()) - self.pos()
+        painter.setClipRect(visible.translated(offset).adjusted(-3, -3, 3, 3))
+        painter.setPen(QPen(QColor(ACCENT_COLOR), 2))
+        outline = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        radius = outline.height() / 2
+        painter.drawRoundedRect(outline, radius, radius)
+
+
+class RemoteButton(QAbstractButton):
+    _focus_ring: _FocusRing | None = None
+    _resume_keyboard_focus = False
+    _temporary_focus_reasons = (Qt.ActiveWindowFocusReason, Qt.PopupFocusReason)
+
+    @property
+    def _keyboard_focus(self) -> bool:
+        return self._focus_ring is not None
+
+    def focus_rect(self) -> QRect:
+        return self.rect()
+
+    def _clear_keyboard_focus(self, *, temporary: bool = False) -> None:
+        self._resume_keyboard_focus = temporary and self._keyboard_focus
+        if self._focus_ring:
+            self._focus_ring.hide()
+            self._focus_ring.deleteLater()
+            self._focus_ring = None
+
+    @override
+    def event(self, event) -> bool:
+        # Whole-window hiding retains Qt's focus target. Let focusOutEvent
+        # remember its keyboard indication just as it does on deactivation.
+        hidden_in_window = event.type() == QEvent.Hide and not self.isVisibleTo(self.window())
+        if event.type() == QEvent.EnabledChange or hidden_in_window:
+            self._clear_keyboard_focus()
+        return super().event(event)
+
+    @override
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        # Qt also reports TabFocusReason on automatic transfers from hidden or
+        # disabled buttons. Only a keyboard transition sets this window flag.
+        keyboard = self.window().testAttribute(Qt.WA_KeyboardFocusChange)
+        self.window().setAttribute(Qt.WA_KeyboardFocusChange, False)
+        returning = self._resume_keyboard_focus and event.reason() in self._temporary_focus_reasons
+        self._resume_keyboard_focus = False
+        if returning or (keyboard and event.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason)):
+            self._focus_ring = _FocusRing(self, scroll_into_view=not returning)
+
+    @override
+    def focusOutEvent(self, event) -> None:
+        self._clear_keyboard_focus(temporary=event.reason() in self._temporary_focus_reasons)
+        super().focusOutEvent(event)
+
+    @override
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self._clear_keyboard_focus()
+        super().mousePressEvent(event)
+
+
+class NeuCircleButton(RemoteButton):
+    """Round neumorphic button with a SVG icon or text label.
 
     kind='normal' renders the raised body, 'accent' is the same body with a
     colored icon, 'ghost' is a transparent button that only shows a body on
@@ -304,6 +332,23 @@ class NeuCircleButton(QAbstractButton):
         self.setMouseTracking(True)
         self.setFont(_ui_font(max(s(11), s(diameter * 0.30))))
 
+    def set_padding(self, padding: int) -> None:
+        side = self._diameter + 2 * padding
+        self.setFixedSize(side, side)
+
+    def set_action_name(self, action: str) -> None:
+        self.setToolTip(action)
+        self.setAccessibleName(action)
+
+    def set_icon_name(self, name: str) -> None:
+        self._icon_name = name
+        self.update()
+
+    @override
+    def focus_rect(self) -> QRect:
+        pad = (self.width() - self._diameter) // 2
+        return QRect(pad, pad, self._diameter, self._diameter)
+
     @override
     def hitButton(self, pos: QPoint) -> bool:
         offset = _circle_offset(self, pos)
@@ -320,12 +365,10 @@ class NeuCircleButton(QAbstractButton):
         if not self.isEnabled():
             return QColor('#56575E')
         if self._kind == 'accent':
-            return QColor(ACCENT_COLOR)
-        if pressed:
+            return QColor('#FF906C' if self._hovered and not pressed else ACCENT_COLOR)
+        if pressed or self._kind == 'ghost':
             return QColor(TEXT_BRIGHT_COLOR)
-        if self._hovered:
-            return QColor(TEXT_COLOR)
-        return QColor(TEXT_BRIGHT_COLOR if self._kind == 'ghost' else ICON_COLOR)
+        return QColor(HOVER_FOREGROUND if self._hovered else ICON_COLOR)
 
     def _paint_content(self, painter: QPainter) -> None:
         d = float(self._diameter)
@@ -345,17 +388,17 @@ class NeuCircleButton(QAbstractButton):
             size = d * (0.76 if self._kind == 'flat' else 0.52)
             icon_rect = QRectF(0, 0, size, size)
             icon_rect.moveCenter(rect.center() + QPointF(0, shift))
-            if self._kind == 'accent' and self.isEnabled():
+            if self._kind == 'accent' and self.isEnabled() and not self._hovered:
                 glow = QRadialGradient(icon_rect.center(), size * 0.65)
                 highlight = QColor(ACCENT_COLOR)
-                highlight.setAlpha(70 if self._hovered else 48)
+                highlight.setAlpha(48)
                 glow.setColorAt(0.5, highlight)
                 highlight.setAlpha(0)
                 glow.setColorAt(1, highlight)
                 painter.setBrush(glow)
                 painter.setPen(Qt.NoPen)
                 painter.drawEllipse(rect)
-            _draw_icon(painter, self._icon_name, icon_rect, color)
+            draw_icon(painter, self._icon_name, icon_rect, color)
 
     @override
     def paintEvent(self, event) -> None:
@@ -365,23 +408,21 @@ class NeuCircleButton(QAbstractButton):
         pad = (self.width() - d) / 2
         rect = QRectF(pad, pad, d, d)
         pressed = self.isDown()
-        hovered = self._hovered
+        hovered = self._hovered and self.isEnabled()
 
-        if self._kind == 'flat':
-            if pressed:
-                _paint_body(painter, rect, pressed=True)
-                _paint_rim(painter, rect, pressed=True)
-            elif hovered and self.isEnabled():
-                painter.setBrush(QColor(HOVER_COLOR))
+        if self._kind == 'ghost':
+            if pressed or hovered:
+                painter.setBrush(QColor('#19191E' if pressed else HEADER_HOVER))
                 painter.setPen(Qt.NoPen)
                 painter.drawEllipse(rect)
-        elif self._kind == 'ghost':
-            if pressed or (hovered and self.isEnabled()):
-                _paint_body(painter, rect, pressed)
-                _paint_rim(painter, rect, pressed)
+        elif self._kind == 'flat':
+            if pressed or hovered:
+                _paint_body(painter, rect, pressed, hovered)
+            if pressed:
+                _paint_rim(painter, rect, pressed=True)
         else:
             _paint_circle_halo(painter, rect, pressed=pressed, enabled=self.isEnabled())
-            _paint_body(painter, rect, pressed, hovered and self.isEnabled())
+            _paint_body(painter, rect, pressed, hovered)
             _paint_rim(painter, rect, pressed)
         self._paint_content(painter)
 
@@ -424,27 +465,35 @@ class NeuPill(QWidget):
         self._height = s(height)
         self.setFixedSize(self._width + 2 * SHADOW_PAD, self._height + 2 * SHADOW_PAD)
 
+        action = 'Channel' if label == 'CH' else 'Volume'
         self.top_button = NeuCircleButton(38, icon=top_icon, kind='flat', parent=self)
+        self.top_button.set_action_name(f'{action} up')
         self.bottom_button = NeuCircleButton(38, icon=bottom_icon, kind='flat', parent=self)
-        center_x = self.width() // 2
-        self.top_button.move(center_x - self.top_button.width() // 2, SHADOW_PAD + s(8))
-        self.bottom_button.move(
-            center_x - self.bottom_button.width() // 2,
-            SHADOW_PAD + self._height - s(8) - self.bottom_button.height(),
-        )
-
+        self.bottom_button.set_action_name(f'{action} down')
         self.caption = QLabel(label, self)
         self.caption.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.caption.setAlignment(Qt.AlignCenter)
         self.caption.setFont(_ui_font(s(12)))
         self.caption.setStyleSheet(f'color: {CAPTION_COLOR}; background: transparent;')
+        self.fit_height(self._height, SHADOW_PAD)
+
+    def fit_height(self, height: int, padding: int) -> None:
+        self._height = height
+        self.setFixedHeight(height + 2 * padding)
+        center_x = self.width() // 2
+        self.top_button.move(center_x - self.top_button.width() // 2, padding + s(8))
+        self.bottom_button.move(
+            center_x - self.bottom_button.width() // 2,
+            padding + self._height - s(8) - self.bottom_button.height(),
+        )
+
         self.caption.setGeometry(0, 0, self.width(), self.height())
 
     @override
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(SHADOW_PAD, SHADOW_PAD, self._width, self._height)
+        rect = QRectF(SHADOW_PAD, (self.height() - self._height) / 2, self._width, self._height)
         radius = rect.width() / 2
         painter.setBrush(QColor('#24252A'))
         painter.setPen(QPen(QColor(0, 0, 0, 26), 1))
@@ -475,48 +524,21 @@ class DPadWidget(QWidget):
         self._hover_zone: str | None = None
         self.setFixedSize(self._diameter + 2 * SHADOW_PAD, self._diameter + 2 * SHADOW_PAD)
         self.setMouseTracking(True)
+        self.setAccessibleName('Directional pad')
 
-    def _arrow_polygon(self, zone: str) -> QPolygonF:
-        # Account for the rounded stroke before centring the triangle.
-        d = float(self._diameter)
-        height = d * _ARROW_HEIGHT - 2 * _ARROW_ROUNDING
-        half = d * _ARROW_HALF_WIDTH - _ARROW_ROUNDING
-        # Put the circumcentre at the hover centre so all three rounded
-        # corners have the same clearance: r² = (height - r)² + half².
-        radius = (height**2 + half**2) / (2 * height) if height > 0 else 0
-        tip = d * _ZONE_CENTER_RADIUS + radius
-        base = tip - height
-        offsets = {
-            'up': (QPointF(0, -tip), QPointF(-half, -base), QPointF(half, -base)),
-            'down': (QPointF(0, tip), QPointF(-half, base), QPointF(half, base)),
-            'left': (QPointF(-tip, 0), QPointF(-base, -half), QPointF(-base, half)),
-            'right': (QPointF(tip, 0), QPointF(base, -half), QPointF(base, half)),
-        }
-        # Use the same floating-point centre as the disk and hover circles.
-        center = QPointF(self.width() / 2.0, self.height() / 2.0)
-        return QPolygonF([center + offset for offset in offsets[zone]])
+    def fit_diameter(self, diameter: int, padding: int) -> None:
+        self._diameter = diameter
+        self._inner_diameter = diameter * 0.46
+        side = diameter + 2 * padding
+        self.setFixedSize(side, side)
 
-    def _arrow_shape(self, zone: str) -> QPainterPath:
-        """Filled rounded triangle: the polygon dilated by _ARROW_ROUNDING with rounded corners.
-
-        Built as a stroked outline and filled without a pen — stroking a closed
-        polygon with a pen lands a pixel off in the Qt raster engine.
-        """
-        path = QPainterPath()
-        path.addPolygon(self._arrow_polygon(zone))
-        path.closeSubpath()
-        stroker = QPainterPathStroker()
-        stroker.setWidth(2 * _ARROW_ROUNDING)
-        stroker.setJoinStyle(Qt.RoundJoin)
-        stroker.setCapStyle(Qt.RoundCap)
-        return stroker.createStroke(path)
-
-    def _paint_zone_feedback(
+    def _paint_directions(
         self,
         painter: QPainter,
         rect: QRectF,
         pressed_zone: str | None,
         hover_zone: str | None,
+        enabled: bool,
     ) -> None:
         """Hover/press circle behind an arrow, in the style of the pill's flat buttons."""
         zone_d = self._diameter * _ZONE_DIAMETER
@@ -530,33 +552,29 @@ class DPadWidget(QWidget):
         for zone, offset in zone_offsets.items():
             zone_pressed = zone == pressed_zone
             zone_hovered = zone == hover_zone
-            if not (zone_pressed or zone_hovered):
-                continue
             zone_center = rect.center() + offset
-            zone_rect = QRectF(zone_center.x() - zone_d / 2, zone_center.y() - zone_d / 2, zone_d, zone_d)
+            zone_rect = QRectF(0, 0, zone_d, zone_d)
+            zone_rect.moveCenter(zone_center)
+            if zone_pressed or zone_hovered:
+                _paint_body(painter, zone_rect, zone_pressed, zone_hovered)
             if zone_pressed:
-                _paint_body(painter, zone_rect, pressed=True)
                 _paint_rim(painter, zone_rect, pressed=True)
-            else:
-                painter.setBrush(QColor(HOVER_COLOR))
-                painter.setPen(Qt.NoPen)
-                painter.drawEllipse(zone_rect)
+            color = QColor(HOVER_FOREGROUND if zone_hovered else ICON_COLOR)
+            if zone_pressed:
+                color = QColor(TEXT_BRIGHT_COLOR)
+            if not enabled:
+                color = QColor('#484950')
+            size = self._diameter * 0.14
+            icon_rect = QRectF(0, 0, size, size)
+            icon_rect.moveCenter(zone_center)
+            draw_icon(painter, f'chevron-{zone}', icon_rect, color)
         painter.setBrush(Qt.NoBrush)
         painter.setPen(Qt.NoPen)
 
     def _paint_inner_well(self, painter: QPainter, inner: QRectF, pressed_ok: bool) -> None:
         """Recessed OK centre: dark well with a light ring along its edge."""
-        well = QLinearGradient(inner.topLeft(), inner.bottomRight())
-        if pressed_ok:
-            well.setColorAt(0.0, QColor(BUTTON_PRESSED_TOP))
-            well.setColorAt(1.0, QColor(BUTTON_PRESSED_BOTTOM))
-        else:
-            hovered = self.isEnabled() and self._hover_zone == 'ok'
-            well.setColorAt(0.0, QColor(HOVER_COLOR if hovered else DPAD_WELL_TOP))
-            well.setColorAt(1.0, QColor(DPAD_WELL_BOTTOM))
-        painter.setBrush(well)
-        painter.setPen(Qt.NoPen)
-        painter.drawEllipse(inner)
+        hovered = self.isEnabled() and self._hover_zone == 'ok'
+        _paint_body(painter, inner, pressed_ok, hovered, (DPAD_WELL_TOP, DPAD_WELL_BOTTOM))
         painter.setBrush(Qt.NoBrush)
         painter.setPen(QPen(QColor(DPAD_RING_COLOR), 3))
         painter.drawEllipse(inner)
@@ -575,15 +593,11 @@ class DPadWidget(QWidget):
 
         _paint_circle_halo(painter, rect, pressed=False, enabled=enabled)
 
-        body = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        body.setColorAt(0.0, QColor('#2A2B31'))
-        body.setColorAt(0.70, QColor(DPAD_DISK_BOTTOM))
-        body.setColorAt(1.0, QColor(DPAD_DISK_BOTTOM))
-        painter.setBrush(body)
+        painter.setBrush(surface_gradient(painter, rect, (0, '#2D2D34'), (0.64, DPAD_DISK_BOTTOM)))
         painter.setPen(Qt.NoPen)
         painter.drawEllipse(rect)
         _paint_rim(painter, rect, pressed=False)
-        self._paint_zone_feedback(painter, rect, pressed_zone, hover_zone)
+        self._paint_directions(painter, rect, pressed_zone, hover_zone, enabled)
 
         inner = QRectF(
             rect.center().x() - self._inner_diameter / 2,
@@ -593,17 +607,9 @@ class DPadWidget(QWidget):
         )
         self._paint_inner_well(painter, inner, pressed_zone == 'ok')
 
-        for zone in ('up', 'down', 'left', 'right'):
-            color = QColor(TEXT_BRIGHT_COLOR if zone == pressed_zone else ICON_COLOR)
-            if not enabled:
-                color = QColor('#484950')
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(color)
-            shape = self._arrow_shape(zone)
-            painter.drawPath(shape)
-            painter.drawPolygon(self._arrow_polygon(zone))
-
-        ok_color = QColor(TEXT_BRIGHT_COLOR if pressed_zone == 'ok' else CAPTION_COLOR)
+        ok_color = QColor(HOVER_FOREGROUND if hover_zone == 'ok' else CAPTION_COLOR)
+        if pressed_zone == 'ok':
+            ok_color = QColor(TEXT_BRIGHT_COLOR)
         if not enabled:
             ok_color.setAlpha(60)
         ok_font = _ui_font(s(12))
@@ -634,6 +640,7 @@ class DPadWidget(QWidget):
             zone = None
         if zone != self._hover_zone:
             self._hover_zone = zone
+            self.setToolTip('OK' if zone == 'ok' else (zone or '').capitalize())
             self.setCursor(Qt.PointingHandCursor if zone else Qt.ArrowCursor)
             self.update()
 
@@ -692,6 +699,7 @@ class DigitPad(QWidget):
     """Overlay panel with channel number buttons."""
 
     digit = pyqtSignal(str)
+    confirmed = pyqtSignal()
     closed = pyqtSignal()
 
     def __init__(self, width: int = 292, parent: QWidget | None = None) -> None:
@@ -704,28 +712,45 @@ class DigitPad(QWidget):
         panel_height = 4 * cell + 3 * spacing + 2 * margin
         self.setFixedSize(panel_width + 2 * SHADOW_PAD, panel_height + 2 * SHADOW_PAD)
 
+        self._natural_height = self.height()
         layout = QGridLayout(self)
         layout.setContentsMargins(SHADOW_PAD + margin, SHADOW_PAD + margin, SHADOW_PAD + margin, SHADOW_PAD + margin)
         layout.setSpacing(spacing)
 
         for number in range(1, 10):
             button = NeuCircleButton(button_size, parent=self, pad=16)
+            button.set_action_name(str(number))
             button.setText(str(number))
             button.clicked.connect(lambda _checked=False, n=str(number): self.digit.emit(n))
-            layout.addWidget(button, (number - 1) // 3, (number - 1) % 3)
+            layout.addWidget(button, (number - 1) // 3, (number - 1) % 3, Qt.AlignCenter)
 
         zero_button = NeuCircleButton(button_size, parent=self, pad=16)
+        zero_button.set_action_name('0')
         zero_button.setText('0')
         zero_button.clicked.connect(lambda _checked=False: self.digit.emit('0'))
-        layout.addWidget(zero_button, 3, 1)
+        layout.addWidget(zero_button, 3, 1, Qt.AlignCenter)
 
-        close_button = NeuCircleButton(button_size, icon='close', kind='ghost', parent=self, pad=16)
+        close_button = NeuCircleButton(button_size, icon='close', parent=self, pad=16)
+        close_button.set_action_name('Close number pad')
         close_button.clicked.connect(self.closed.emit)
-        layout.addWidget(close_button, 3, 0)
+        layout.addWidget(close_button, 3, 0, Qt.AlignCenter)
 
         done_button = NeuCircleButton(button_size, icon='check', parent=self, pad=16)
-        done_button.clicked.connect(self.closed.emit)
-        layout.addWidget(done_button, 3, 2)
+        done_button.set_action_name('OK')
+        done_button.clicked.connect(self.confirmed.emit)
+        layout.addWidget(done_button, 3, 2, Qt.AlignCenter)
+
+    def fit_height(self, available: int) -> None:
+        # Keep the digit faces and column centres fixed while tightening the four rows.
+        height = min(self._natural_height, available)
+        padding = max(4, s(16) - (self._natural_height - height + 7) // 8)
+        for button in self.findChildren(NeuCircleButton):
+            button.set_padding(padding)
+        self.layout().setVerticalSpacing(min(s(10), (height - 2 * SHADOW_PAD - 4 * (s(45) + 2 * padding) - 20) // 3))
+        margin = SHADOW_PAD + s(12)
+        vertical = margin - int(height < self._natural_height)
+        self.layout().setContentsMargins(margin, vertical, margin, vertical)
+        self.setFixedHeight(height)
 
     @override
     def paintEvent(self, event) -> None:
@@ -738,9 +763,6 @@ class DigitPad(QWidget):
             self.height() - 2 * SHADOW_PAD,
         )
         paint_panel_shadow(painter, rect, s(26))
-        panel = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        panel.setColorAt(0, QColor(CARD_TOP))
-        panel.setColorAt(1, QColor('#202126'))
-        painter.setBrush(panel)
+        painter.setBrush(popup_background(painter, rect))
         painter.setPen(QPen(QColor(255, 255, 255, 14), 1))
         painter.drawRoundedRect(rect, s(26), s(26))
