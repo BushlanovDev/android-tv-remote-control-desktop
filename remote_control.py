@@ -256,6 +256,7 @@ class RemoteControl:
             str(self.keys / 'cert.pem'),
             str(self.keys / 'key.pem'),
             host,
+            enable_voice=True,
         )
 
         if callback is not None:

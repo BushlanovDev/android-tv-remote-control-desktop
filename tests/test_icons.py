@@ -8,7 +8,7 @@ import icons
 
 NAMES = set(
     """
-power mute back menu home refresh plus minus close check
+power mute back menu home refresh plus minus close check microphone
 chevron-up chevron-down chevron-left chevron-right
 show-full show-compact info last-channel favorite input captions audio-track
 play-pause rewind fast-forward stop previous next record

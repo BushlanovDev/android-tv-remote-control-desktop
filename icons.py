@@ -11,6 +11,7 @@ _LOG = logging.getLogger(__name__)
 _LABELS = {
     'power': 'PWR',
     'mute': 'VOL',
+    'microphone': 'MIC',
     'back': 'BK',
     'menu': 'M',
     'home': 'HM',

@@ -35,7 +35,8 @@ def client(monkeypatch):
     client.async_start_pairing = AsyncMock()
     client.async_finish_pairing = AsyncMock()
     client.device_info = None
-    monkeypatch.setattr(remote_control, 'AndroidTVRemote', lambda *args: client)
+    client.is_voice_enabled = True
+    monkeypatch.setattr(remote_control, 'AndroidTVRemote', Mock(return_value=client))
     return client
 
 

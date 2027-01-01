@@ -43,7 +43,9 @@ jobs:
           if (!(Test-Path dist/tv-remote-control/_internal/resources/icon32.ico)) { throw "Missing runtime icon" }
           $expected = @(Get-ChildItem -LiteralPath 'resources/icons' -File -Filter '*.svg' | Select-Object -ExpandProperty Name)
           $actual = @(Get-ChildItem -LiteralPath 'dist/tv-remote-control/_internal/resources/icons' -File -Filter '*.svg' | Select-Object -ExpandProperty Name)
-          if ($expected.Count -ne 29 -or $actual.Count -ne 29) { throw 'Expected 29 SVG icons' }
+          if ($expected.Count -ne 30 -or $actual.Count -ne 30) { throw 'Expected 30 SVG icons' }
+          if (!(Get-ChildItem -LiteralPath 'dist/tv-remote-control/_internal' -Recurse -File -Filter 'Qt5Multimedia.dll')) { throw 'Qt5Multimedia.dll missing' }
+          if (!(Get-ChildItem -LiteralPath 'dist/tv-remote-control/_internal' -Recurse -File -Filter 'qtaudio_*.dll')) { throw 'Qt audio plugin missing' }
           if (Compare-Object -ReferenceObject $expected -DifferenceObject $actual -CaseSensitive) { throw 'SVG names differ' }
           if (!(Get-ChildItem -LiteralPath 'dist/tv-remote-control/_internal' -Recurse -File -Filter 'Qt5Svg.dll')) { throw 'Qt5Svg.dll missing' }
           if (Get-ChildItem dist/tv-remote-control -Recurse -Filter *.pem | Where-Object Name -In 'key.pem','cert.pem') { throw "Unexpected credentials" }

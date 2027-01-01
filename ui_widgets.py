@@ -323,6 +323,7 @@ class NeuCircleButton(RemoteButton):
         self._diameter = s(diameter)
         self._icon_name = icon
         self._kind = kind
+        self._highlight: str | None = None
         if pad is None:
             pad = 0 if kind == 'flat' else (GHOST_PAD if kind == 'ghost' else SHADOW_PAD)
         else:
@@ -342,6 +343,10 @@ class NeuCircleButton(RemoteButton):
 
     def set_icon_name(self, name: str) -> None:
         self._icon_name = name
+        self.update()
+
+    def set_highlight(self, color: str | None) -> None:
+        self._highlight = color
         self.update()
 
     @override
@@ -364,6 +369,8 @@ class NeuCircleButton(RemoteButton):
     def _content_color(self, pressed: bool) -> QColor:
         if not self.isEnabled():
             return QColor('#56575E')
+        if self._highlight:
+            return QColor(self._highlight)
         if self._kind == 'accent':
             return QColor('#FF906C' if self._hovered and not pressed else ACCENT_COLOR)
         if pressed or self._kind == 'ghost':
@@ -388,9 +395,9 @@ class NeuCircleButton(RemoteButton):
             size = d * (0.76 if self._kind == 'flat' else 0.52)
             icon_rect = QRectF(0, 0, size, size)
             icon_rect.moveCenter(rect.center() + QPointF(0, shift))
-            if self._kind == 'accent' and self.isEnabled() and not self._hovered:
+            if self.isEnabled() and (self._highlight or (self._kind == 'accent' and not self._hovered)):
                 glow = QRadialGradient(icon_rect.center(), size * 0.65)
-                highlight = QColor(ACCENT_COLOR)
+                highlight = QColor(color)
                 highlight.setAlpha(48)
                 glow.setColorAt(0.5, highlight)
                 highlight.setAlpha(0)
@@ -449,6 +456,29 @@ class NeuCircleButton(RemoteButton):
         super().leaveEvent(event)
 
 
+class VoiceButton(NeuCircleButton):
+    """Keep a single press active while the pointer moves outside the circle."""
+
+    def __init__(self):
+        super().__init__(icon='microphone')
+        self.set_action_name('Hold to speak')
+
+    @override
+    def mouseMoveEvent(self, event) -> None:
+        if event.buttons() & Qt.LeftButton:
+            self._set_hovered(self.hitButton(event.pos()))
+            return
+        super().mouseMoveEvent(event)
+
+    @override
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and self.isDown() and not self.hitButton(event.pos()):
+            self.setDown(False)
+            self.released.emit()
+            return
+        super().mouseReleaseEvent(event)
+
+
 class NeuPill(QWidget):
     """Vertical pill with two flat buttons and a centered caption (CH/VOL)."""
 
@@ -463,7 +493,8 @@ class NeuPill(QWidget):
         super().__init__()
         self._width = s(width)
         self._height = s(height)
-        self.setFixedSize(self._width + 2 * SHADOW_PAD, self._height + 2 * SHADOW_PAD)
+        # Match the width of the round buttons above, keeping the visible pill intact.
+        self.setFixedSize(s(47) + 2 * SHADOW_PAD, self._height + 2 * SHADOW_PAD)
 
         action = 'Channel' if label == 'CH' else 'Volume'
         self.top_button = NeuCircleButton(38, icon=top_icon, kind='flat', parent=self)
@@ -493,7 +524,7 @@ class NeuPill(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(SHADOW_PAD, (self.height() - self._height) / 2, self._width, self._height)
+        rect = QRectF((self.width() - self._width) / 2, (self.height() - self._height) / 2, self._width, self._height)
         radius = rect.width() / 2
         painter.setBrush(QColor('#24252A'))
         painter.setPen(QPen(QColor(0, 0, 0, 26), 1))

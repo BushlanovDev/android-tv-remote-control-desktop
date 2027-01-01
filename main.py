@@ -45,6 +45,7 @@ from remote_control import CertificateError, DiscoveryError, PairingCancelledErr
 from remote_geometry import MAX_HEIGHT, MIN_UNSCROLLED_HEIGHT, WINDOW_WIDTH, remote_size, window_rect
 from settings_dialog import SettingsDialog
 from ui_widgets import (
+    ACCENT_COLOR,
     CARD_BOTTOM,
     CARD_TOP,
     FONT_FAMILIES,
@@ -56,10 +57,12 @@ from ui_widgets import (
     NeuCircleButton,
     NeuPill,
     StatusLabel,
+    VoiceButton,
     paint_panel_shadow,
     s,
     surface_gradient,
 )
+from voice import VoiceController, VoiceState
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -163,10 +166,18 @@ class MainWindow(QWidget):
         )
         self.availability_changed.connect(self._on_availability)
         self.invalid_auth.connect(self._on_invalid_auth)
+        self.voice = VoiceController(self)
+        self.voice.changed.connect(self._voice_changed)
+        self.voice.error.connect(self._voice_error)
+        self.voice.disconnected.connect(self._connection_lost)
+        self._voice_error_timer = QTimer(self)
+        self._voice_error_timer.setSingleShot(True)
+        self._voice_error_timer.timeout.connect(self._restore_state)
 
         self._main_window_configure()
         self._create_tray()
         self._build_ui()
+        self.installEventFilter(self)
         self._set_remote_buttons_enabled(False)
 
     def _build_ui(self) -> None:
@@ -247,6 +258,7 @@ class MainWindow(QWidget):
         self._set_remote_mode(not self._expanded)
 
     def _set_remote_mode(self, expanded: bool) -> None:
+        self.voice.stop()
         self._close_digit_pad()
         self._expanded = expanded
         self.compact_view.setVisible(not self._expanded)
@@ -260,13 +272,17 @@ class MainWindow(QWidget):
 
     @override
     def eventFilter(self, watched, event) -> bool:
+        if watched is self and event.type() in (QEvent.WindowDeactivate, QEvent.Hide):
+            self.voice.stop()
         if watched is self.hide_button and event.type() in (QEvent.Enter, QEvent.ToolTip):
             self._update_hide_action()
         if isinstance(watched, DigitPad) and event.type() in (QEvent.Show, QEvent.Hide):
             covered = event.type() == QEvent.Show
-            if covered and self.focusWidget() in self._rocker_buttons:
-                self.setFocus()
-            for button in self._rocker_buttons:
+            if covered:
+                self.voice.stop()
+                if self.focusWidget() in self._middle_buttons:
+                    self.setFocus()
+            for button in self._middle_buttons:
                 button.setFocusPolicy(Qt.NoFocus if covered else Qt.StrongFocus)
         return super().eventFilter(watched, event)
 
@@ -396,25 +412,56 @@ class MainWindow(QWidget):
 
     def _build_middle_row(self) -> QHBoxLayout:
         middle = QHBoxLayout()
+        middle.setSpacing(0)
 
         pill_ch = NeuPill('CH', 'chevron-up', 'chevron-down')
         pill_ch.top_button.clicked.connect(partial(self._send_key, RemoteControl.CHANNEL_UP))
         pill_ch.bottom_button.clicked.connect(partial(self._send_key, RemoteControl.CHANNEL_DOWN))
         self._remote_buttons.append(pill_ch)
 
+        self.voice_button = VoiceButton()
+        self.voice_button.pressed.connect(self._start_voice)
+        self.voice_button.released.connect(partial(self.voice.stop, flush=True))
+
         pill_vol = NeuPill('VOL', 'plus', 'minus')
         pill_vol.top_button.clicked.connect(partial(self._send_key, RemoteControl.VOLUME_UP))
         pill_vol.bottom_button.clicked.connect(partial(self._send_key, RemoteControl.VOLUME_DOWN))
         self._remote_buttons.append(pill_vol)
         self._rockers = (pill_ch, pill_vol)
-        self._rocker_buttons = (pill_ch.top_button, pill_ch.bottom_button, pill_vol.top_button, pill_vol.bottom_button)
-
-        middle.addStretch(1)
-        middle.addWidget(pill_ch, alignment=Qt.AlignVCenter)
-        middle.addStretch(1)
-        middle.addWidget(pill_vol, alignment=Qt.AlignVCenter)
-        middle.addStretch(1)
+        self._middle_buttons = (
+            pill_ch.top_button,
+            pill_ch.bottom_button,
+            self.voice_button,
+            pill_vol.top_button,
+            pill_vol.bottom_button,
+        )
+        for widget in (pill_ch, self.voice_button, pill_vol):
+            middle.addWidget(widget, alignment=Qt.AlignCenter)
         return middle
+
+    def _start_voice(self) -> None:
+        client = self.remote_control.remote
+        if client and self.voice_button.isEnabled() and not self._expanded and not self.digit_pad.isVisible():
+            self.voice.start(client)
+
+    def _voice_changed(self, state: VoiceState) -> None:
+        self._voice_error_timer.stop()
+        if state is VoiceState.STARTING:
+            self.search_label.setText('Starting voice...')
+            self.voice_button.set_highlight(None)
+        elif state is VoiceState.LISTENING:
+            self.search_label.setText('Listening...')
+            self.voice_button.set_highlight(ACCENT_COLOR)
+        else:
+            self.voice_button.setDown(False)
+            self.voice_button.set_highlight(None)
+            if self._state is ConnectionState.CONNECTED:
+                self.search_label.setText(self._device_name or self.remote_control.host)
+
+    def _voice_error(self, message: str) -> None:
+        if self._state is ConnectionState.CONNECTED and not self._is_shutting_down:
+            self.search_label.setText(message)
+            self._voice_error_timer.start(3000)
 
     def _toggle_digit_pad(self) -> None:
         if self.digit_pad.isVisible():
@@ -586,6 +633,8 @@ class MainWindow(QWidget):
         if self._is_shutting_down:
             return
         self._is_shutting_down = True
+        self._voice_error_timer.stop()
+        self.voice.stop()
         self._retry_timer.stop()
         if self._settings_dialog is not None:
             self._settings_dialog.setEnabled(False)
@@ -604,6 +653,7 @@ class MainWindow(QWidget):
             if self._pair_task and not self._pair_task.done():
                 self._pair_task.cancel()
                 await asyncio.gather(self._pair_task, return_exceptions=True)
+            await self.voice.shutdown()
             self.remote_control.disconnect()
             await asyncio.sleep(0)
         except Exception:
@@ -636,11 +686,19 @@ class MainWindow(QWidget):
         self.tray_icon.activated.connect(self._on_tray_icon_activated)
 
     def _set_connection_state(self, state: ConnectionState, label: str):
+        self._voice_error_timer.stop()
         self._state = state
         self.search_label.setText(label)
         self._set_remote_buttons_enabled(state is ConnectionState.CONNECTED and not self._is_shutting_down)
+        if self.voice.state is not VoiceState.IDLE:
+            self._voice_changed(self.voice.state)
 
     def _set_remote_buttons_enabled(self, enabled: bool):
+        client = self.remote_control.remote
+        voice_enabled = enabled and client is not None and bool(client.is_voice_enabled)
+        if not voice_enabled:
+            self.voice.stop()
+        self.voice_button.setEnabled(voice_enabled)
         for button in self._remote_buttons:
             button.setEnabled(enabled)
 
@@ -674,10 +732,13 @@ class MainWindow(QWidget):
         try:
             send(value)
         except ConnectionClosed:
-            self.remote_control.mark_unavailable()
-            self._set_connection_state(ConnectionState.RECONNECTING, 'Reconnecting...')
+            self._connection_lost()
         except Exception:
             _LOGGER.exception('Failed to send remote command %s', value)
+
+    def _connection_lost(self) -> None:
+        self.remote_control.mark_unavailable()
+        self._set_connection_state(ConnectionState.RECONNECTING, 'Reconnecting...')
 
     def load_auto_connect(self) -> None:
         try:

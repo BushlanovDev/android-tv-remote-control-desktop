@@ -241,7 +241,8 @@ async def test_background_focus(window, client, qtbot, expanded, monkeypatch):
         point = QPoint(panel.width() // 2, (panel.buttons[5, 1].y() + panel.buttons[7, 1].y()) // 2)
     else:
         panel = window.compact
-        point = panel.rect().center()
+        # The microphone now occupies the centre. Click the gap above it.
+        point = QPoint(panel.rect().center().x(), window._rockers[0].y() + 5)
     assert panel.childAt(point) is None
     qtbot.mouseClick(panel, Qt.LeftButton, pos=point)
     qtbot.keyClick(window.focusWidget() or window, Qt.Key_Space)
