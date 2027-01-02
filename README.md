@@ -85,14 +85,28 @@ python main.py
 
 ## 🛠️ Building an executable file
 
-Run these commands from the project root with the virtual environment active. Build on the target operating system (Windows, Linux or macOS).
+Build on the target operating system from the project root with the virtual environment active.
+
+### Windows and Linux
 
 ```bash
 python -m pip install pyinstaller
-pyinstaller --noconfirm --name tv-remote-control --onedir --windowed --icon resources/icon32.ico --add-data "resources/icon32.ico:resources" --add-data "resources/icons:resources/icons" --hidden-import zeroconf._utils.ipaddress --hidden-import zeroconf._handlers.answers main.py
+pyinstaller --noconfirm tv-remote-control.spec
 ```
 
-On Windows, run `dist/tv-remote-control/tv-remote-control.exe`. On Linux, run `./dist/tv-remote-control/tv-remote-control`. On macOS, open `dist/tv-remote-control.app`.
+On Windows, run `dist/tv-remote-control/tv-remote-control.exe`. On Linux, run `./dist/tv-remote-control/tv-remote-control`.
+
+### macOS
+
+Use the macOS spec file so PyInstaller includes `NSMicrophoneUsageDescription` in the bundle's `Info.plist` before signing. Pillow converts the app icon during packaging.
+
+```bash
+python -m pip install pyinstaller pillow
+pyinstaller --noconfirm tv-remote-control-macos.spec
+open dist/tv-remote-control.app
+```
+
+To check microphone access, connect the packaged app to a TV that supports voice commands. In compact mode, hold the microphone button and allow access if macOS asks. Hold it again, wait for the orange icon, say a short command and release. Check that the TV recognizes the command and the app stays open.
 
 ## 📁 Application data
 
